@@ -31,6 +31,7 @@ Daily log of work on this project. Newest entry on top. One entry per active day
 > **Note on `phase-1/audits/` paths below.** That directory is gone: its two files — `2026-09-22-wave0-decisions.md` (decision records D-01…D-14) and `2026-09-22-alignment-audit-fix-plan.md` — were committed on 2026-09-22 and deleted again on 2026-09-24 by commit `c5767b8`. A `phase-1/audits/README.md` was never committed at any point, so entries below that describe creating one describe work that did not land. Every `phase-1/audits/…` path in the dated entries records what was worked from at the time; none of them resolve today. The decisions themselves are recorded inline in the documents they bind — `BRD.md` §12 and its amendment list, and `CLAUDE.md` Core Rules — and in the git history of commits `4f24166`, `61bbda4`, `f0db299` and `c5767b8`.
 
 **Index**
+- [2026-12-06](#2026-12-06) — No PostgreSQL enum types (ADR-0035): status columns are `TEXT`, allowed values are code constants, DB-01 removed.
 - [2026-11-22](#2026-11-22) — Backend Sprint 0 merged (PR #1): CI fixed, gitleaks with no allowlist plus a pre-commit hook, relay logs in one `{ message, context }` shape, Grafana dashboard rows, generated Avro payload types and a path-filtered schema workflow.
 - [2026-11-21](#2026-11-21) — Local compose moves into the backend and frontend repos, `aliceut-ecom-infra` retired, dev/sit/uat owned by utility-pipeline (ADR-0028).
 - [2026-10-23](#2026-10-23) — PostgreSQL 18 adopted (ADR-0027): native `uuidv7()`, `postgres:18-alpine`, new volume mount path.
@@ -54,6 +55,25 @@ Daily log of work on this project. Newest entry on top. One entry per active day
 - [2026-08-29](#2026-08-29) — Requirements deep-dive: order lifecycle, buyer stories, auth portals, BA revalidation.
 - [2026-08-22](#2026-08-22) — Phase 1 technical-design kickoff; architecture overview + ERD.
 - [2026-08-19](#2026-08-19) — Requirements freeze (BRD v1.2 signed off) + repo scaffolding.
+
+<a id="2026-12-06"></a>
+## 2026-12-06
+**Focus:** drop PostgreSQL enum types; allowed values move into code.
+
+**Done:**
+- ADR-0035: no `CREATE TYPE ... AS ENUM`. ERD § 4 is now the list of allowed values, enforced in code; the 20 enum-typed columns are `TEXT`.
+- `kafka-events.md` § 2 and the event catalogue: Avro enums mirror a code vocabulary, and adding a symbol no longer needs an `ALTER TYPE` migration.
+- `database-migrations.md`: the `CREATE TYPE` rule is replaced by a no-enum rule.
+- `phase-1/tasks.csv`: DB-01 removed; its ten dependents now depend on IN-06.
+- Backend: enum migration deleted and 0004-0006 renumbered 0003-0005 (no database had applied them); `PublicationStatus` is a code constant.
+
+**Decisions:**
+- Plain `TEXT`, no `CHECK` on value sets; consistency `CHECK`s across columns stay.
+
+**Next:**
+- Close issue #218 as not planned.
+- Update the `doc` strings in `libs/contracts/avro/*.avsc` that still name Postgres types.
+- Continue Sprint 1 with #221 pricing schema.
 
 <a id="2026-11-22"></a>
 ## 2026-11-22

@@ -147,7 +147,7 @@ Emitted verbatim per layer. First and last lines are common to every layer.
 ```
 - [ ] Raw SQL up and down. No decorator schema sync.
 - [ ] Column types match the ERD exactly: NUMERIC(19,4) amounts, NUMERIC(19,8) FX rates.
-- [ ] Indexes, unique constraints and enum types from the ERD are present.
+- [ ] Indexes and unique constraints from the ERD are present, and no enum type is created (ADR-0035).
 - [ ] Applies and reverts cleanly on a fresh database.
 ```
 

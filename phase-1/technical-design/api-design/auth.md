@@ -672,7 +672,7 @@ Rate limit: 5 attempts per token per hour
 ```json
 { "token": "string (single-use, 60 min TTL)", "newPassword": "string (min 8)", "portal": "BUYER | SELLER" }
 ```
-`portal` is the portal the reset form was served from. It must equal the [`portal`](../data-model-erd.md#table-identity-password-reset-token) column recorded on the token row — `portal_type`, `NOT NULL`, written at mint time — so a token minted at the seller portal and presented at `/reset-password`, or the reverse, is rejected as invalid (US-S-12).
+`portal` is the portal the reset form was served from. It must equal the [`portal`](../data-model-erd.md#table-identity-password-reset-token) column recorded on the token row — `TEXT`, `NOT NULL`, written at mint time — so a token minted at the seller portal and presented at `/reset-password`, or the reverse, is rejected as invalid (US-S-12).
 
 **The mismatch response is indistinguishable from the unknown-token and expired-token responses:** same `400`, same `"Invalid or expired token"` message, no portal-specific wording and no distinct error code. A response that singled the mismatch out would be an oracle — it confirms the token exists and names the portal it belongs to, so anyone holding a leaked buyer link could establish that the same address also has a seller account. That is why the check is specified with its response rather than left to the implementation: a portal comparison written without one is naturally coded as its own error branch.
 
