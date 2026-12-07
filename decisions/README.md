@@ -84,3 +84,4 @@ Copy [`0000-adr-template.md`](0000-adr-template.md) to start one.
 | [0034](0034-avro-envelope-fields-have-no-defaults.md) | Avro envelope fields have no defaults | Accepted |
 | [0035](0035-no-postgres-enum-types.md) | No PostgreSQL enum types; allowed values live in code | Accepted |
 | [0036](0036-search-index-rollups-and-ordering-guard.md) | The search index picks the lowest offer by a fixed rule, keeps deactivated offers, and guards multi-writer fields by event time | Accepted |
+| [0037](0037-search-and-workers-folders-are-split-by-role.md) | `libs/search` and `apps/workers` are split into role-based folders | Accepted |

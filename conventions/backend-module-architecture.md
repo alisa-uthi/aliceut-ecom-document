@@ -40,8 +40,12 @@ aliceut-ecom-backend/
 │   │   └── Dockerfile (target: api)
 │   └── workers/
 │       ├── src/
-│       │   ├── workers.module.ts     Wires outbox relay + all consumers
-│       │   └── main.ts               Bootstrap: no HTTP, only Kafka consumers
+│       │   ├── workers.module.ts     Composition root: imports the family modules (see § 10)
+│       │   ├── main.ts               Bootstrap: health endpoint only, then relay, consumers, jobs
+│       │   ├── kafka/                Shared Kafka plumbing (publisher port, errors, backoff). Stable
+│       │   ├── outbox/               The outbox relay only. Stable
+│       │   ├── consumers/            Generic consumer runtime (decode, dedupe, retry, DLQ). Stable
+│       │   └── search/               Search wiring in workers. One folder per consumer family grows here
 │       └── Dockerfile (target: workers)
 ├── libs/
 │   ├── <domain-module>/              One directory per domain (see phase module inventory)
@@ -162,18 +166,26 @@ No mutable domain state owned by this module. Purely reads from other modules vi
 ```
 libs/search/
 ├── src/
-│   ├── search.service.ts              ES client calls — query + index update methods
-│   ├── consumers/
-│   │   ├── product-changed.consumer.ts
-│   │   └── offer-changed.consumer.ts
-│   ├── dto/
-│   │   └── search-products.dto.ts
-│   ├── http/
-│   │   └── search.controller.ts
+│   ├── query/                         The read side (GET /search/products). Grows with filters and sorts
+│   │   ├── http/                      search.controller.ts, dto/
+│   │   ├── product-search.client.ts   Elasticsearch read client
+│   │   ├── product-search.query.ts    Query builder
+│   │   └── product-search.service.ts
+│   ├── products-index/                The index definition and start-up check. Stable
+│   │   ├── products-index.mapping.ts
+│   │   ├── products-index.bootstrap.ts
+│   │   └── mapping-diff.ts, elasticsearch-index-admin.ts
+│   ├── indexing/                      The write side: event to index update
+│   │   ├── search-consumer-groups.ts  The registry: one line per consumer group. Grows
+│   │   ├── handlers/                  One file per event. Grows
+│   │   ├── writer/                    Port, HTTP writer, Painless scripts, error. Stable
+│   │   └── testing/                   Fake writer and event fixtures
 │   └── search.module.ts
-├── index.ts
+├── index.ts                           The only file other modules import
 └── package.json
 ```
+
+A consumer in a Tier 3 lib is a pure handler (payload and a writer in, one call out) plus a line in the lib's group registry. The Kafka plumbing that runs it (decode, dedupe, retry, dead letter) lives once in `apps/workers` (§ 10), so a lib never owns a consumer class. `libs/notifications` below keeps its `consumers/` folder until it is built; it follows the same rule when it is.
 
 ```
 libs/notifications/
@@ -566,6 +578,18 @@ async function bootstrap() {
 ## 10. Workers composition root
 
 `apps/workers/src/workers.module.ts` wires only infrastructure + consumer services.
+
+**Folders under `apps/workers/src`.** Each is either stable plumbing nobody edits to add a feature, or a place a feature adds files:
+
+| Folder | Status | Holds |
+|--------|--------|-------|
+| `kafka/` | stable | The `EventPublisher` port, the kafkajs publisher, infrastructure-error classification, retry backoff |
+| `outbox/` | stable | The outbox relay: relay, its module and ports, Avro serializer |
+| `consumers/` | stable | The generic consumer runtime: envelope decoder, dead-letter sink, message processor, group consumer |
+| `search/` | grows | Everything search-specific in workers: consumer wiring, the index bootstrap, its lock |
+| `config/`, `database/`, `health/`, `metrics/` | stable | Environment validation, the Postgres connection, the health endpoint, metrics |
+
+A new consumer family (for example notifications) is a sibling folder of `search/` with its own module, service and tokens. It reuses `consumers/` and `kafka/` without editing them, and `workers.module.ts` imports it after any module whose `onModuleInit` it depends on. `kafka/` never imports from `outbox/`, `consumers/` or a family folder, and `consumers/` never imports from a family folder.
 
 Workers process bootstraps a minimal HTTP server on `PORT_WORKERS` (default: `3001`) exposing a single `GET /api/v1/health` endpoint that returns HTTP 200 when the outbox relay and all registered consumer groups are running. It sits under the global prefix and has no unversioned alias, so the docker-compose healthcheck targets the prefixed path: `curl -f http://localhost:3001/api/v1/health` (see [docker-compose-topology.md § workers health](../phase-1/technical-design/docker-compose-topology.md) and [api-design/health.md](../phase-1/technical-design/api-design/health.md)). A NestJS standalone app or a minimal Express server is acceptable for this purpose, provided it applies the same prefix and version.
 
