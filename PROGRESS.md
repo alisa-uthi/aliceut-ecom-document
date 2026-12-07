@@ -74,7 +74,8 @@ Daily log of work on this project. Newest entry on top. One entry per active day
 - ADR-0036 (above). A variant `attributes` string that is empty means `{}`; no producer exists yet, so this is easy to reverse.
 
 **Blockers:**
-- The workers container reports `unhealthy`: the fatal `scheduler` health probe says "not started" because nothing registers a scheduler. It predates #245; it needs a job (or a probe that tolerates none) before compose can rely on the healthcheck.
+- The workers container reports `unhealthy`, and it stays that way until the first scheduled jobs land (sprint 3). The fatal `scheduler` probe says "not started" because no scheduler exists yet (no `@nestjs/schedule`, nothing calls `registerScheduler`). It predates #245. Consumers, relay, Postgres, Kafka and the Schema Registry are all up, and no compose service depends on workers' health, so the only effect is the red status. Decision: leave it red; do not build a scheduler or a heartbeat job just to turn it green.
+- One job is not enough. The probe needs a tick within `WORKERS_SCHEDULER_STALE_MS` (default 180000, 3 minutes), so a daily job such as `cleanup-processed-events` (03:30 UTC) would leave the container red for about 24 hours after every start. Reservation expiry (#263) runs every 5 minutes (`RESERVATION_EXPIRY_INTERVAL_MS`), which also exceeds the window. The mock delivery scheduler (#262, `DELIVERY_MOCK_INTERVAL_MS`, 60 s, sprint 3) is the first job frequent enough to turn it green, so the check goes green when #262 lands, not #263. Before then, either raise the window or add a frequent job.
 
 **Next:**
 - Sprint 1 search and catalog: #242 filters, #243 sorting, #244 product detail and category endpoints, #240 multi-seller offer resolution, #246 FX refresh scheduler.
