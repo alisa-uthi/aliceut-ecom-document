@@ -31,6 +31,7 @@ Daily log of work on this project. Newest entry on top. One entry per active day
 > **Note on `phase-1/audits/` paths below.** That directory is gone: its two files — `2026-09-22-wave0-decisions.md` (decision records D-01…D-14) and `2026-09-22-alignment-audit-fix-plan.md` — were committed on 2026-09-22 and deleted again on 2026-09-24 by commit `c5767b8`. A `phase-1/audits/README.md` was never committed at any point, so entries below that describe creating one describe work that did not land. Every `phase-1/audits/…` path in the dated entries records what was worked from at the time; none of them resolve today. The decisions themselves are recorded inline in the documents they bind — `BRD.md` §12 and its amendment list, and `CLAUDE.md` Core Rules — and in the git history of commits `4f24166`, `61bbda4`, `f0db299` and `c5767b8`.
 
 **Index**
+- [2026-12-07](#2026-12-07) — Search index created at workers start-up, keyword product search endpoint, CI split into parallel jobs, Avro doc strings cleaned of Postgres enum names.
 - [2026-12-06](#2026-12-06) — No PostgreSQL enum types (ADR-0035): status columns are `TEXT`, allowed values are code constants, DB-01 removed.
 - [2026-11-22](#2026-11-22) — Backend Sprint 0 merged (PR #1): CI fixed, gitleaks with no allowlist plus a pre-commit hook, relay logs in one `{ message, context }` shape, Grafana dashboard rows, generated Avro payload types and a path-filtered schema workflow.
 - [2026-11-21](#2026-11-21) — Local compose moves into the backend and frontend repos, `aliceut-ecom-infra` retired, dev/sit/uat owned by utility-pipeline (ADR-0028).
@@ -55,6 +56,21 @@ Daily log of work on this project. Newest entry on top. One entry per active day
 - [2026-08-29](#2026-08-29) — Requirements deep-dive: order lifecycle, buyer stories, auth portals, BA revalidation.
 - [2026-08-22](#2026-08-22) — Phase 1 technical-design kickoff; architecture overview + ERD.
 - [2026-08-19](#2026-08-19) — Requirements freeze (BRD v1.2 signed off) + repo scaffolding.
+
+<a id="2026-12-07"></a>
+## 2026-12-07
+**Focus:** search foundation (index bootstrap plus keyword endpoint) and faster CI.
+
+**Done:**
+- Backend #19: workers create the products index at start-up, guarded by a Postgres advisory lock, with a mapping diff check.
+- Backend #20: keyword product search endpoint (`libs/search`), sort tiebreak on product id (ADR-0010); Bruno request added.
+- Backend #21: Elasticvue added to local compose as an Elasticsearch browser.
+- Backend #22, #23, #25: CI lint, unit tests and build run as parallel jobs; tools tests no longer wait on every project's lint/build; boundary fixtures linted in one ESLint run.
+- `libs/contracts/avro/*.avsc`: four `doc` strings that still named Postgres enum types now say TEXT with values per ERD § 4 (follow-up to ADR-0035).
+
+**Next:**
+- Sprint 1 search and catalog: #242 filters, #243 sorting, #244 product detail and category endpoints, #245 projection consumers, #240 multi-seller offer resolution, #246 FX refresh scheduler.
+- Then Sprint 2 identity (#247-#249) and cart (#252-#254).
 
 <a id="2026-12-06"></a>
 ## 2026-12-06
