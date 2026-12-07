@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Date:** 2026-12-07  
 **Affects:** `phase-1/technical-design/api-design/search.md` (Document composition, the `offer.changed` and `listing.flagged` rows, the ordering-guard and rollup bullets, Index Mapping), `phase-1/technical-design/consumer-field-matrix.md` (§ 3, the `search.offer-changed` and `search.listing-flagged` rows and the three `*_at` bindings)  
-**Implemented by:** aliceut-ecom-backend (`libs/search/src/indexing`, `apps/workers/src/consumers`, issue #245)  
+**Implemented by:** aliceut-ecom-backend [PR #27](https://github.com/alisa-uthi/aliceut-ecom-backend/pull/27) (`libs/search/src/indexing`, `apps/workers/src/consumers`, issue #245)  
 
 ## Context
 
