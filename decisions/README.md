@@ -83,3 +83,4 @@ Copy [`0000-adr-template.md`](0000-adr-template.md) to start one.
 | [0032](0032-one-log-line-per-http-call-with-request-and-response-bodies.md) | One log line per HTTP call, inbound and outbound, with `requestBody` and `responseBody` | Accepted |
 | [0034](0034-avro-envelope-fields-have-no-defaults.md) | Avro envelope fields have no defaults | Accepted |
 | [0035](0035-no-postgres-enum-types.md) | No PostgreSQL enum types; allowed values live in code | Accepted |
+| [0036](0036-search-index-rollups-and-ordering-guard.md) | The search index picks the lowest offer by a fixed rule, keeps deactivated offers, and guards multi-writer fields by event time | Accepted |
