@@ -69,29 +69,39 @@ Field ownership is per event ([api-design/search.md § Document composition](api
 | | | `offers[].offer_id` | `payload.offer_id` |
 | | | `offers[].seller_profile_id` | `payload.seller_id` |
 | | | `offers[].seller_name` | `payload.seller_name` |
-| | | `offers[].seller_active` | `payload.seller_active` |
-| | | `offers[].status` | `payload.status` |
+| | | `offers[].seller_active` | `payload.seller_active` (only when not older than `seller_active_at`) |
+| | | `offers[].seller_active_at` | envelope `occurred_at` |
+| | | `offers[].status` | `payload.status` (only when not older than `status_at`; kept, not removed, when not `ACTIVE`) |
+| | | `offers[].status_at` | envelope `occurred_at` |
 | | | `offers[].native_currency_code` | `payload.currency_code` |
 | | | `offers[].amount` | `payload.prices[].amount` (effective row) |
 | | | `offers[].price_type` | `payload.prices[].price_type` |
 | | | `offers[].compare_at_amount` | `payload.prices[].amount` (active LIST row; `null` when effective price type is LIST — no SALE row is live) |
 | | | `offers[].display_prices` | `payload.display_prices` |
-| | | entry removal | `payload.status != ACTIVE` |
 | `search.inventory-changed` | `inventory.changed` | routing `_id` | `payload.product_id` |
-| | | `offers[].available_qty` | `payload.available_qty` (absolute) |
+| | | `offers[].available_qty` | `payload.available_qty` (absolute; only when not older than `available_qty_at`) |
+| | | `offers[].available_qty_at` | envelope `occurred_at` |
 | | | write suppressed | `payload.change_reason = SHIPMENT` |
 | `search.reservation-expired` | `inventory.reservation_expired` | routing `_id` | `payload.product_id` |
-| | | `offers[].available_qty` | `payload.available_qty` (absolute) |
-| `search.seller-suspended` | `seller.suspended` | `offers[].seller_active = false` | `payload.offer_ids[]` (query match) |
-| `search.seller-reinstated` | `seller.reinstated` | `offers[].seller_active = true` | `payload.offer_ids[]` (query match) |
-| `search.suspension-expired` | `seller.suspension_expired` | `offers[].seller_active = true` | `payload.offer_ids[]` (query match) |
+| | | `offers[].available_qty` | `payload.available_qty` (absolute; only when not older than `available_qty_at`) |
+| | | `offers[].available_qty_at` | envelope `occurred_at` |
+| `search.seller-suspended` | `seller.suspended` | `offers[].seller_active = false` | `payload.offer_ids[]` (query match; only on entries not newer than this event) |
+| | | `offers[].seller_active_at` | envelope `occurred_at` |
+| `search.seller-reinstated` | `seller.reinstated` | `offers[].seller_active = true` | `payload.offer_ids[]` (query match; only on entries not newer than this event) |
+| | | `offers[].seller_active_at` | envelope `occurred_at` |
+| `search.suspension-expired` | `seller.suspension_expired` | `offers[].seller_active = true` | `payload.offer_ids[]` (query match; only on entries not newer than this event) |
+| | | `offers[].seller_active_at` | envelope `occurred_at` |
 | `search.seller-profile-changed` | `seller.profile_changed` | `offers[].seller_name` | `payload.seller_name` (matched on `payload.seller_id`) |
-| `search.listing-flagged` | `listing.flagged` | entry removal | `payload.product_id` + `payload.offer_id` |
+| `search.listing-flagged` | `listing.flagged` | routing `_id` | `payload.product_id` |
+| | | `offers[].status = FLAGGED` (entry kept) | `payload.offer_id` (only when not older than `status_at`) |
+| | | `offers[].status_at` | envelope `occurred_at` |
 | `search.listing-removed` | `moderation.listing.removed` | entry removal | `payload.product_id` + `payload.offer_id` |
 | `search.listing-soft-deleted` | `listing.soft_deleted` | entry removal | `payload.product_id` + `payload.offer_id` |
 | `search.fx-rate-updated` | `fx_rate.updated` | `display_prices[<quote>]` | `payload.base_currency` + `payload.rates[]` |
 
 **`in_stock`, `lowest_offer_id`, `lowest_offer_price_type`, `lowest_offer_currency_code`, `lowest_offer_amount`, `lowest_offer_compare_at_amount` and the product-level `display_prices` are owned by no event.** Whichever consumer changed one of their inputs recomputes them in the same update, from the document's own `offers[]` array after the merge — so the result does not depend on which consumer ran last. They are not rows in this table for that reason.
+
+**The `*_at` fields are the ordering guard** ([api-design/search.md](api-design/search.md#document-composition), "Ordering guard"). They are supplied by the envelope's `occurred_at`, not by any payload field.
 
 **`offers[].min_qty` is not in this table and not in the mapping.** It existed to carry `B2B_TIER` quantity breaks, and `B2B_TIER` is not a V1 price type.
 
