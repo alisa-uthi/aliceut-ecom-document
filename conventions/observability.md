@@ -687,7 +687,7 @@ scrape_configs:
     static_configs:
       - targets: ['pricing-fx-refresh:3002']
 
-  - job_name: search-offer-changed-consumer     # one job per consumer container, 12 today
+  - job_name: search-offer-changed-consumer     # one job per consumer container
     metrics_path: /metrics
     static_configs:
       - targets: ['search-offer-changed-consumer:3010']

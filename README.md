@@ -157,7 +157,7 @@ All choices come from BRD §12. Change one by amending the BRD.
 | Money arithmetic | `decimal.js` — JS `number` is forbidden for monetary values |
 | Email (V1) | Mailpit — local SMTP sink with web inbox; no mail leaves the machine |
 | Observability | Grafana Alloy → Loki + Prometheus, both queried in Grafana |
-| V1 deployment | Docker Compose — service count in [`architecture-overview.md` §10](architecture-overview.md#deployment-topology) |
+| V1 deployment | Docker Compose — services in [`architecture-overview.md` §10](architecture-overview.md#deployment-topology) |
 | V2+ deployment | Kubernetes + Istio; Kafka via Strimzi |
 
 ---
