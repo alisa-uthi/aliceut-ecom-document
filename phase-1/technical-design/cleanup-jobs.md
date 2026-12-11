@@ -3,7 +3,7 @@
 **Status:** Complete  
 **Source of truth:** [BRD v1.4](../requirements/BRD.md)
 
-Phase 1 implementation of the data lifecycle convention. Every job runs in the `workers` NestJS process using `@nestjs/schedule`. There is **no in-database scheduler**: PostgreSQL is the stock `postgres:18-alpine` image with no `pg_cron` and no scheduling extension, and nothing in this document may require one.
+Phase 1 implementation of the data lifecycle convention. Every job runs as a per-domain scheduler entry (its own image, `apps/<domain>/src/schedulers/<job>/`, on the `@lib/platform/scheduler` runtime); there is no single `workers` process and no job runs in `api`. Only `pricing-fx-refresh` is built today; every job below is **planned** unless stated otherwise. There is **no in-database scheduler**: PostgreSQL is the stock `postgres:18-alpine` image with no `pg_cron` and no scheduling extension, and nothing in this document may require one.
 
 **Convention:** [conventions/data-lifecycle.md](../../conventions/data-lifecycle.md)  
 **Related:** [data-model-erd.md](./data-model-erd.md), [data-model-mongodb.md](./data-model-mongodb.md), [backend-module-architecture.md §scheduled tasks](./backend-module-architecture.md#scheduled-tasks), [conventions/auth-jwt-design.md](../../conventions/auth-jwt-design.md), [conventions/observability.md](../../conventions/observability.md)
@@ -26,7 +26,7 @@ Phase 1 implementation of the data lifecycle convention. Every job runs in the `
 | [`lift-expired-suspensions`](#lift-expired-suspensions) | `seller.seller_profile` | `0 * * * *` | `SUSPENSION_EXPIRY_CRON` | `pg_advisory_lock` |
 | [`cleanup-orphaned-product-images`](#cleanup-orphaned-product-images) | MinIO `product-images` (**not a table**) | `40 3 * * *` | `CLEANUP_PRODUCT_IMAGES_CRON` | `pg_advisory_lock` |
 
-**This table is the retention and lifecycle view, not the whole scheduled set.** The jobs missing from it — the ET-09 listing-removed digest, the hourly FX refresh, the delivery mock and the suspended-seller auto-refund — schedule domain work rather than deletes and live in [backend-module-architecture.md § Scheduled tasks](./backend-module-architecture.md#scheduled-tasks). `GET /health` reports `registeredJobs` over the whole registry, so that figure is larger than this table ([api-design/health.md](./api-design/health.md#workers-health-check)).
+**This table is the retention and lifecycle view, not the whole scheduled set.** The jobs missing from it — the ET-09 listing-removed digest, the hourly FX refresh, the delivery mock and the suspended-seller auto-refund — schedule domain work rather than deletes and live in [backend-module-architecture.md § Scheduled tasks](./backend-module-architecture.md#scheduled-tasks). Scheduler processes report Postgres alone on `GET /api/v1/health`; no `registeredJobs` figure is reported and no staleness probe is active ([api-design/health.md](./api-design/health.md#scheduler-processes)).
 
 - [Job conventions](#job-conventions)
 - [Stores with no job here](#no-job)
@@ -38,7 +38,7 @@ Phase 1 implementation of the data lifecycle convention. Every job runs in the `
 
 These rules hold for every job below; each section states only what differs.
 
-**Where the code lives.** Schedulers are plain `@Injectable()` providers in `apps/workers/src/schedulers/`, registered in `WorkersModule` ([backend-module-architecture.md §scheduled tasks](./backend-module-architecture.md#scheduled-tasks)). The eight retention deletes are methods on `cleanup.scheduler.ts`; the reservation sweep and the suspension lift have their own schedulers because they change domain state and publish events. Each scheduler injects the exported application service of the module that owns the table and never reaches another module's schema directly.
+**Where the code lives.** Each job runs as a scheduler entry of the domain that owns the table: one folder `apps/<domain>/src/schedulers/<job>/` with its own `main.ts` and its own image (`<domain>-<job>`), on the job runtime in `libs/platform` (`@lib/platform/scheduler`). The entry names and the split of the retention deletes across entries are planned, not built; the ownership view is [backend-module-architecture.md § Scheduled tasks](./backend-module-architecture.md#scheduled-tasks). The scheduler names in the per-job tables below (`cleanup.scheduler.ts`, `reservation-expiry.scheduler.ts`, `suspension-expiry.scheduler.ts`) are the planned logical units, not file paths. The reservation sweep and the suspension lift change domain state and publish events. A scheduler reaches data owned by another domain only through that domain's service interface, never its schema directly.
 
 **No schedule, TTL or batch size is a literal.** Every value comes from the environment, with the documented default as the fallback:
 
@@ -50,9 +50,9 @@ These rules hold for every job below; each section states only what differs.
 async cleanupRefreshSessions(): Promise<void> { /* … */ }
 ```
 
-All cron expressions are UTC. Changing a schedule is an `.env` edit plus a `workers` restart — acceptable in the V1 docker-compose deployment, and the same operational model the logging convention uses for `LOG_SENSITIVE_KEYS`.
+All cron expressions are UTC. Changing a schedule is an `.env` edit plus a restart of that scheduler container — acceptable in the V1 docker-compose deployment, and the same operational model the logging convention uses for `LOG_SENSITIVE_KEYS`.
 
-**Concurrency guard — `pg_advisory_lock` per job.** No job depends on the `workers` service running at replica count 1. Each run first takes a session-level advisory lock keyed on the job name, and releases it in a `finally` block:
+**Concurrency guard — `pg_advisory_lock` per job.** No job depends on its scheduler container running at replica count 1. Each run first takes a session-level advisory lock keyed on the job name (`JobLock` in `@lib/platform/scheduler`), and releases it in a `finally` block:
 
 ```sql
 SELECT pg_try_advisory_lock(hashtext(:jobName)) AS acquired;
@@ -71,7 +71,7 @@ The lock is session-level rather than transaction-level so that it spans a multi
 | Delivery mock | `mock-delivery` |
 | Auto-refund (suspended sellers) | `auto-refund-suspended-sellers` |
 
-`hashtext` is a 32-bit hash, so the scheduler registry asserts at boot that every job name is unique and that the `hashtext` values are distinct, and fails startup otherwise. A collision would make one job silently skip the other.
+`hashtext` is a 32-bit hash, so the job runtime (`assertDistinctJobLocks` in `libs/platform/src/scheduler`) asserts at boot that every job name is unique and that the `hashtext` values are distinct, and fails startup otherwise. A collision would make one job silently skip the other.
 
 **The lock is not the only guard for a job that sends or emits.** A session-level advisory lock is not held through a transaction-mode pooler, and a connection returned dirty keeps a lock it should have dropped. So the jobs whose double run is visible outside the database make their write safe on its own: the delivery mock and the auto-refund guard the status transition with `WHERE status = <expected>` and write the outbox row only when a row was returned, and the digest claims rows with `FOR UPDATE SKIP LOCKED` (see its row under [Stores with no job here](#no-job)). Retention deletes need nothing more, because their predicate is re-evaluated against the clock and a second run finds nothing to delete.
 
@@ -490,7 +490,7 @@ The payload carries the recipient identity ET-11 renders (`seller_name`, `busine
 
 | Property | Value |
 |---|---|
-| Scheduler | `schedulers/product-image-cleanup.scheduler.ts` → `cleanupOrphanedProductImages()` |
+| Scheduler | `apps/catalog/src/schedulers/product-image-cleanup/` (planned) → `cleanupOrphanedProductImages()` |
 | Default schedule | `40 3 * * *` (03:40 UTC) |
 | Schedule env var | `CLEANUP_PRODUCT_IMAGES_CRON` |
 | Retention env var | `PRODUCT_IMAGE_ORPHAN_GRACE_HOURS` (default 24) |
@@ -513,7 +513,7 @@ for each batch of :batchSize candidates:
 
 The predicate is evaluated against the current clock and no cursor is persisted, so an interrupted run resumes on the next tick — the same property the table jobs rely on.
 
-`workers` needs MinIO credentials for this job, which it did not before; they are optional in its env validation so a deployment running no object-storage job still boots.
+The owning scheduler entry (catalog's product-image cleanup, `apps/catalog/src/schedulers/product-image-cleanup/`, **planned**) needs MinIO credentials; no other scheduler entry does, and they are optional in that entry's env validation so a deployment running no object-storage job still boots.
 
 **Not covered:** `catalog.product_image` rows themselves are never deleted by a job — they go with their product, whose lifecycle is status-driven. And create-product does not verify that a key exists in the bucket before storing it, so a client bug can still store a broken reference; see [ADR-0003](../../decisions/0003-product-image-upload-endpoint.md).
 
@@ -528,9 +528,9 @@ Every time-bounded store in the model appears in the summary table above or in t
 |---|---|
 | MinIO `kyc-documents`, `user-assets` | No job. KYC documents are evidence for an admin decision and are retained with the application; `user-assets` holds the business logo, whose lifecycle follows its profile row. Only `product-images` accumulates uploads that were never referenced, because only it is written before the row that would reference it exists — see [its job](#cleanup-orphaned-product-images). |
 | MongoDB `audit_logs`, `activity_events`, `pii_access_logs` | Expired by their own MongoDB TTL indexes ([data-model-mongodb.md](./data-model-mongodb.md)). The TTL index is the single retention mechanism for MongoDB; a job doing the same deletes would race the TTL monitor. |
-| `pricing.fx_rate` | Nothing to prune. The table is one row per currency pair, primary key `(base_currency_code, quote_currency_code)`, refreshed by upsert in place — a fixed-size table whose row count is the number of supported pairs. Staleness is a **read-time** concern: when `now() - as_of` exceeds `FX_STALE_AFTER_HOURS` (default 24) the API returns the rate marked stale and the UI shows an indicative-rate note. The field is `as_of`; there is no `fetched_at` and no rate history. The hourly upsert that refreshes the rows is `fx-rate.scheduler.ts` (`FX_RATE_REFRESH_CRON`, default `0 * * * *`) — a refresh, not a retention delete, which is why it is not in the summary table above. |
+| `pricing.fx_rate` | Nothing to prune. The table is one row per currency pair, primary key `(base_currency_code, quote_currency_code)`, refreshed by upsert in place — a fixed-size table whose row count is the number of supported pairs. Staleness is a **read-time** concern: when `now() - as_of` exceeds `FX_STALE_AFTER_HOURS` (default 36, [ADR-0039](../../decisions/0039-fx-stale-threshold-is-36-hours.md)) the API returns the rate marked stale and the UI shows an indicative-rate note. The field is `as_of`; there is no `fetched_at` and no rate history. The hourly upsert that refreshes the rows is `fx-rate.scheduler.ts` (`FX_RATE_REFRESH_CRON`, default `0 * * * *`) — a refresh, not a retention delete, which is why it is not in the summary table above. |
 | `admin.keyword_blocklist` | Deactivation is `is_active = false`, never a delete — the audit history of which term was active when a listing was flagged has to survive. The in-process cache of active terms is refreshed on an in-process TTL (`KEYWORD_BLOCKLIST_CACHE_TTL`, default 60 s), which is a cache expiry, not a scheduled job. Mutations to the table publish `keyword_blocklist.changed` for the audit trail ([data-model-mongodb.md](./data-model-mongodb.md)), and **no consumer of that topic rescans the catalogue**: a newly added term applies at the next listing-time scan and never retroactively flags a live listing. There is no rescan job in V1 and none is to be added on the strength of that topic. |
-| `notifications.pending_listing_removal_digest` | Drained and deleted by the ET-09 digest scheduler (`NOTIFICATION_DIGEST_CRON`, default `0 23 * * *`), which aggregates rows per `seller_profile_id`, sends one digest per selling profile, and deletes exactly the rows it sent — under the same `pg_advisory_lock` guard as every job above, so two `workers` replicas cannot send one seller two digests. The lock is not the only guard ([ADR-0029](../../decisions/0029-scheduled-jobs-do-not-rely-on-the-lock-alone.md)): per `seller_profile_id`, one transaction runs `SELECT … FOR UPDATE SKIP LOCKED` over that seller's rows, sends, deletes the claimed `id`s and commits, so a second runner that gets past the lock skips rows already claimed, and a failed send rolls back and leaves the rows for the next run ([backend-module-architecture.md §scheduled tasks](./backend-module-architecture.md#scheduled-tasks), [data-model-erd.md](./data-model-erd.md)). A retention delete on top of it would race the send. |
+| `notifications.pending_listing_removal_digest` | Drained and deleted by the ET-09 digest scheduler (`NOTIFICATION_DIGEST_CRON`, default `0 23 * * *`), which aggregates rows per `seller_profile_id`, sends one digest per selling profile, and deletes exactly the rows it sent — under the same `pg_advisory_lock` guard as every job above, so two replicas of the digest scheduler cannot send one seller two digests. The lock is not the only guard ([ADR-0029](../../decisions/0029-scheduled-jobs-do-not-rely-on-the-lock-alone.md)): per `seller_profile_id`, one transaction runs `SELECT … FOR UPDATE SKIP LOCKED` over that seller's rows, sends, deletes the claimed `id`s and commits, so a second runner that gets past the lock skips rows already claimed, and a failed send rolls back and leaves the rows for the next run ([backend-module-architecture.md §scheduled tasks](./backend-module-architecture.md#scheduled-tasks), [data-model-erd.md](./data-model-erd.md)). A retention delete on top of it would race the send. |
 | `orders.order`, `orders.fulfillment`, `orders.fulfillment_item`, `orders.payment_attempt` | Immutable financial records. Never deleted, at any age. |
 | `notifications.email_template`, `pricing.currency`, `catalog.category` | Reference data, not time-bounded. |
 | `identity.user`, `identity.address`, `identity.oauth_identity`, `cart.cart`, `cart.cart_item`, `catalog.*`, `pricing.offer_price`, `inventory.stock`, `seller.*`, `admin.moderation_case` | Lifecycle is driven by the user or by an admin decision, not by a clock. Removal is status-driven or soft-deleted where history must remain visible. |

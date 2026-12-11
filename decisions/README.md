@@ -86,3 +86,4 @@ Copy [`0000-adr-template.md`](0000-adr-template.md) to start one.
 | [0036](0036-search-index-rollups-and-ordering-guard.md) | The search index picks the lowest offer by a fixed rule, keeps deactivated offers, and guards multi-writer fields by event time | Accepted |
 | [0037](0037-search-and-workers-folders-are-split-by-role.md) | `libs/search` and `apps/workers` are split into role-based folders | Accepted |
 | [0038](0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md) | External-system adapters live in `libs/integrations`, and search consumers run from one image | Accepted |
+| [0039](0039-fx-stale-threshold-is-36-hours.md) | The FX stale threshold is 36 hours, and there is no stale-rate alert | Accepted |

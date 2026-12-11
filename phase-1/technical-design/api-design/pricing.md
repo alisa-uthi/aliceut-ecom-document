@@ -75,7 +75,7 @@ an amount in a currency other than the offer's carries the same five keys —
 | Case | `displayAmount` | `displayCurrency` | `fxRate` | `fxAsOf` | `fxStale` |
 |---|---|---|---|---|---|
 | requested currency equals the offer's native currency | echoes `amount` | echoes `currency` | `null` | `null` | `false` |
-| an FX row exists for the pair | converted amount | requested currency | the rate | the row's `as_of` | `true` when `now() - as_of > FX_STALE_AFTER_HOURS` (env, default 24), else `false` |
+| an FX row exists for the pair | converted amount | requested currency | the rate | the row's `as_of` | `true` when `now() - as_of > FX_STALE_AFTER_HOURS` (env, default 36), else `false` |
 | no FX row exists for the pair | `null` | requested currency | `null` | `null` | `null` |
 
 `fxRate` is never `"1.00000000"` in the first case — that would imply a stored rate
@@ -166,7 +166,7 @@ sequenceDiagram
     end
 
     Note over PricingService: Price resolution (decimal.js), currency-independent: SALE if NOW() BETWEEN starts_at AND ends_at → LIST fallback. Account type and quantity are not inputs. When resolved type is SALE, compareAtAmount = live LIST row amount.
-    Note over PricingService: FX display: if requestedCurrency == offer.native_currency_code — displayAmount = amount, displayCurrency = currency, fxRate = null, fxAsOf = null, fxStale = false. If different — read the single pricing.fx_rate row for the pair#59; row present: displayAmount = amount × rate (decimal.js, rounded once with the display currency's minor_unit_scale), fxAsOf = as_of, fxStale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 24)#59; no row: displayAmount = null, fxRate = null, fxAsOf = null, fxStale = null.
+    Note over PricingService: FX display: if requestedCurrency == offer.native_currency_code — displayAmount = amount, displayCurrency = currency, fxRate = null, fxAsOf = null, fxStale = false. If different — read the single pricing.fx_rate row for the pair#59; row present: displayAmount = amount × rate (decimal.js, rounded once with the display currency's minor_unit_scale), fxAsOf = as_of, fxStale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 36)#59; no row: displayAmount = null, fxRate = null, fxAsOf = null, fxStale = null.
     alt requestedCurrency differs from offer.native_currency_code
         PricingService->>Postgres: SELECT rate, as_of FROM pricing.fx_rate<br/>WHERE base_currency_code = :offerCurrency AND quote_currency_code = :displayCurrency
         Postgres-->>PricingService: FX rate row (or empty) — one row per pair, no history
@@ -197,7 +197,7 @@ Auth: PUBLIC
   }
 }
 ```
-**Field semantics:** `pricing.fx_rate` holds exactly one row per currency pair and keeps no history — refresh is an upsert in place, so `asOf` (the provider's timestamp for the current value) is the only field staleness is measured against; there is no `fetchedAt`. `stale` is `true` when `now() - asOf > FX_STALE_AFTER_HOURS` (env, default 24). A stale rate is still returned; the client presents it as an indicative rate. This is not a paginated list — the response is a single `data` object because the row count is bounded by the currency allowlist.
+**Field semantics:** `pricing.fx_rate` holds exactly one row per currency pair and keeps no history — refresh is an upsert in place, so `asOf` (the provider's timestamp for the current value) is the only field staleness is measured against; there is no `fetchedAt`. `stale` is `true` when `now() - asOf > FX_STALE_AFTER_HOURS` (env, default 36). A stale rate is still returned; the client presents it as an indicative rate. This is not a paginated list — the response is a single `data` object because the row count is bounded by the currency allowlist.
 
 #### Sequence
 
@@ -213,7 +213,7 @@ sequenceDiagram
     API->>PricingService: getFxRates(base)
     PricingService->>Postgres: SELECT fx.quote_currency_code, fx.rate, fx.as_of<br/>FROM pricing.fx_rate fx<br/>JOIN pricing.currency c ON c.code = fx.quote_currency_code<br/>WHERE fx.base_currency_code = :base AND c.is_seller_price_allowed = true
     Postgres-->>PricingService: FX rate rows for seller-allowed currencies (USD, THB, JPY, SGD) — one row per pair
-    Note over PricingService: Mark each row stale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 24). Stale rows are still returned
+    Note over PricingService: Mark each row stale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 36). Stale rows are still returned
     Note over PricingService: FX rates are a display-only cache. Never used to reprice orders — historical amounts come from fulfillment_item.fx_rate_used_at_capture and the stored buyer-currency columns
     PricingService-->>API: rates array
     API-->>Client: 200 { data: { baseCurrency: "USD", rates: [{ quoteCurrency, rate, asOf, stale }] } }

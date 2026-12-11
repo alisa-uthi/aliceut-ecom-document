@@ -25,7 +25,7 @@
 <a id="1-typescript-configuration"></a>
 ## 1. TypeScript configuration
 
-All NestJS packages (`apps/api`, `apps/workers`, `libs/*`) extend a shared root `tsconfig.base.json`.
+All NestJS packages (every `apps/*` and `libs/*`) extend a shared root `tsconfig.base.json`.
 
 ### 1.1 Required compiler flags
 
@@ -49,7 +49,10 @@ All NestJS packages (`apps/api`, `apps/workers`, `libs/*`) extend a shared root 
     "baseUrl": ".",
     "paths": {
       "@app/*": ["apps/api/src/*"],
-      "@workers/*": ["apps/workers/src/*"],
+      "@pricing/*": ["apps/pricing/src/*"],
+      "@search/*": ["apps/search/src/*"],
+      "@outbox-relay/*": ["apps/outbox-relay/src/*"],
+      "@lib/integrations/*": ["libs/integrations/*"],
       "@lib/*": ["libs/*"]
     }
   }
@@ -540,10 +543,10 @@ export class AppModule {}
 
 ### 6.2 Required env var checklist
 
-| Variable | `api` | `workers` | Notes |
+| Variable | `api` | scheduler, consumer, relay entries | Notes |
 |----------|:-----:|:---------:|-------|
 | `NODE_ENV` | ✓ | ✓ | `development` \| `test` \| `production` |
-| `PORT` | ✓ | — | Default 3000 |
+| `PORT` | ✓ | ✓ | The one listen port of every process (default 3000 for `api`; see `PORTS` in `tools/ci/list-entries.mjs`) |
 | `DATABASE_URL` | ✓ | ✓ | Postgres connection string |
 | `MONGODB_URI` | ✓ | ✓ | MongoDB connection string |
 | `REDIS_URL` | ✓ | — | Redis connection string (used for `auth:revoke_before:{userId}` revocation); overrides REDIS_HOST/PORT when set |
@@ -557,7 +560,7 @@ export class AppModule {}
 | `AES_ENCRYPTION_KEY` | ✓ | — | 32-byte hex key for KYC document AES-256 encryption in MinIO `kyc-documents` bucket |
 | `JWT_SECRET` | ✓ | — | Min 32 bytes; generated per environment |
 | `JWT_ACCESS_TTL_SECONDS` | ✓ | — | Default 900 (15 min) |
-| `JWT_REFRESH_TTL_SECONDS` | ✓ | ✓ | Default 604800 (7 days). `workers` reads it for the refresh-session cleanup, so it **must equal the `api` value**: a shorter figure there deletes revoked sessions before the reuse-detection window ends |
+| `JWT_REFRESH_TTL_SECONDS` | ✓ | ✓ | Default 604800 (7 days). the scheduler that runs the refresh-session cleanup reads it, so it **must equal the `api` value**: a shorter figure there deletes revoked sessions before the reuse-detection window ends |
 | `KAFKA_BROKERS` | ✓ | ✓ | Comma-separated host:port list |
 | `SCHEMA_REGISTRY_URL` | ✓ | ✓ | Confluent Schema Registry |
 | `ELASTICSEARCH_NODE` | ✓ | ✓ | ES/OpenSearch node URL |
@@ -569,7 +572,6 @@ export class AppModule {}
 | `CLEANUP_BATCH_SIZE` | — | ✓ | Rows per cleanup statement; default 1000, validated 1–10000 ([cleanup-jobs.md](../phase-1/technical-design/cleanup-jobs.md#job-conventions)) |
 | `CLEANUP_BATCH_PAUSE_MS` | — | ✓ | Pause between cleanup batches; default 50, minimum 0 ([ADR-0024](../decisions/0024-retention-job-run-limits-and-fk-safe-deletes.md)) |
 | `CLEANUP_MAX_BATCHES_PER_RUN` | — | ✓ | Batch cap per cleanup run; default 1000, minimum 1 ([ADR-0024](../decisions/0024-retention-job-run-limits-and-fk-safe-deletes.md)) |
-| `PORT_WORKERS` | — | ✓ | Health check HTTP port; default 3001 |
 | `LOG_SENSITIVE_KEYS` | ✓ | ✓ | Comma-separated field names to redact from logs; see [observability.md](observability.md) |
 | `LOG_MAX_BODY_BYTES` | ✓ | ✓ | Max body size to log before truncation; default 4096 |
 

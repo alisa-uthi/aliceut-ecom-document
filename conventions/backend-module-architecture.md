@@ -115,7 +115,7 @@ apps/pricing/src/                          apps/search/src/
 
 **Duplication across consumer folders is intended.** Each `consumers/<topic>/` owns its handler. Two handlers that differ by one boolean (`seller-suspended` and `seller-reinstated`) stay two files, so a change to one consumer never touches another. Only the wiring is shared, through the registry.
 
-**Repository interfaces and NFR-18.** The BRD's NFR-18 is written in terms of "Tier 1" modules, and the tier table that defined membership is gone with the tiers. §5 states the rule now in force. The BRD wording has not been amended yet, so until it is, NFR-18 and §5 read differently. That is an open item, not a decision.
+**Repository interfaces and NFR-18.** NFR-18 was amended on 2026-12-12 to match this layout: database access is confined to each domain's `persistence/` folder, `domain/` is framework-free, and a repository interface exists only where a test needs a fake (§5). The BRD no longer refers to module tiers.
 
 ---
 

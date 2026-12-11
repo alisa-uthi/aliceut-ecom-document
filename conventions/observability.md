@@ -649,9 +649,9 @@ loki.write "local" {
 <a id="docker-compose"></a>
 ## 6. Metrics
 
-**Exposition contract.** Both `api` and `workers` serve Prometheus text-format metrics on `METRICS_PATH` (default `/metrics`), read from the environment like every other path in this document. `workers` has no API surface but serves this route anyway, on its unpublished `PORT_WORKERS` listener alongside its health endpoint — a process whose only job is relaying the outbox and running consumers is precisely the process whose internals are invisible without metrics.
+**Exposition contract.** Every process (`api`, `outbox-relay`, each scheduler and each consumer container) serves Prometheus text-format metrics on `METRICS_PATH` (default `/metrics`), read from the environment like every other path in this document. A process other than `api` has no API surface but serves this route anyway, on its unpublished `PORT` listener alongside its health endpoint — a process whose only job is relaying the outbox, running a job or consuming a topic is precisely the process whose internals are invisible without metrics.
 
-**Prometheus scrapes both services directly.** Metrics do not pass through Alloy: the collector in §5 is logs-only in V1, and putting a metrics pipeline in front of a two-target scrape would add a hop that can fail without adding anything. Alert thresholds over these gauges — the outbox-relay lag rule among them — are owned by [docker-compose-topology.md](../phase-1/technical-design/docker-compose-topology.md), which states the alerts; this document states how the numbers get exposed.
+**Prometheus scrapes every process directly.** Metrics do not pass through Alloy: the collector in §5 is logs-only in V1, and putting a metrics pipeline in front of a scrape of a few dozen targets would add a hop that can fail without adding anything. Alert thresholds over these gauges — the outbox-relay lag rule among them — are owned by [docker-compose-topology.md](../phase-1/technical-design/docker-compose-topology.md), which states the alerts; this document states how the numbers get exposed.
 
 **The metric names are not defined here.** The gauge inventory — names, types and meanings — belongs to [api-design/health.md](../phase-1/technical-design/api-design/health.md), which defines them alongside the health probe that reads the same values. Duplicating the list here would create a second copy to drift, and a metric named in two documents is a metric that will eventually be named differently in two documents. All of them carry the `aliceut_` prefix.
 
@@ -665,7 +665,7 @@ What this document owns is the content of the three configuration files those se
 
 **`config/alloy/config.alloy`** — specified in §5 above.
 
-**`config/prometheus/prometheus.yml`** — two scrape targets and nothing else:
+**`config/prometheus/prometheus.yml`** — one scrape job per process, and nothing else:
 
 ```yaml
 global:
@@ -677,13 +677,25 @@ scrape_configs:
     static_configs:
       - targets: ['api:3000']
 
-  - job_name: workers
+  - job_name: outbox-relay
     metrics_path: /metrics
     static_configs:
-      - targets: ['workers:3001']
+      - targets: ['outbox-relay:3003']
+
+  - job_name: pricing-fx-refresh
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['pricing-fx-refresh:3002']
+
+  - job_name: search-offer-changed-consumer     # one job per consumer container, 12 today
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['search-offer-changed-consumer:3010']
 ```
 
-Both targets are container-network addresses, so neither depends on a published port. **The values are literals on purpose:** Prometheus performs no environment-variable substitution in this file, so `PORT_WORKERS` and `METRICS_PATH` cannot be written as `${…}` here the way they are in compose. Changing either variable therefore means editing this file in the same commit, and the defaults above (`3001`, `/metrics`) are the ones the topology declares.
+The committed file is `docker/prometheus/prometheus.yml` in the backend repo; it has one job per container, and a new entry adds its job in the same change ([docker-compose-topology.md](../phase-1/technical-design/docker-compose-topology.md)).
+
+Every target is a container-network address, so none depends on a published port. **The values are literals on purpose:** Prometheus performs no environment-variable substitution in this file, so `PORT` and `METRICS_PATH` cannot be written as `${…}` here the way they are in compose. Changing either variable therefore means editing this file in the same commit, and the values above (the per-entry ports from `PORTS` in `tools/ci/list-entries.mjs`, and `/metrics`) are the ones the topology declares.
 
 **`config/grafana/provisioning/datasources/datasources.yaml`** — Loki and Prometheus declared so that Grafana is query-ready on first boot, with no manual datasource step:
 

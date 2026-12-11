@@ -7,7 +7,9 @@
 
 ## Repo identity
 
-NestJS 11+ modular monolith. Phase 1. Single HTTP API (`apps/api`) + Kafka workers (`apps/workers`) + domain libs (`libs/`).
+NestJS 11+ monorepo (Nx), one app per domain. Phase 1. One shared HTTP API image (`apps/api`) mounts every domain's `http/` module; each scheduler, Kafka consumer and outbox relay is its own entry point and its own image. Shared code lives only in `libs/shared`, `libs/platform`, `libs/integrations` and `libs/contracts`.
+
+> Migration in progress: `pricing` and `search` are already domain apps (`apps/pricing`, `apps/search`), and the outbox relay is `apps/outbox-relay`. The other domains (catalog, orders, inventory, cart, identity, seller, admin, notifications) have no code yet: each is created as `apps/<domain>` when it is built, and its name is then added to the lint patterns in `eslint.config.mjs` (`DOMAIN_MODULES_PATTERN`, `DOMAIN_LIB_BARRELS_PATTERN`).
 
 ## Stack (BRD §12 — the choices currently in force; change one by amending the BRD)
 
@@ -26,30 +28,53 @@ NestJS 11+ modular monolith. Phase 1. Single HTTP API (`apps/api`) + Kafka worke
 
 ---
 
-## Module tiers
+## Where code goes (app per domain)
 
-Three tiers. Pick based on domain complexity — never apply Tier 1 where Tier 2 suffices.
-
-| Tier | Pattern | Example Modules                                     |
-|------|---------|-----------------------------------------------------|
-| **1 — Full hexagonal** | `domain/` → `application/` → `infrastructure/` + repository interfaces | `catalog`, `orders`, `pricing`, `inventory`, `cart` |
-| **2 — Simplified service** | `service/` + TypeORM entity + controller | `identity`, `seller`, `admin`                       |
-| **3 — Thin / infra** | No owned domain entities; pure read models or event fan-out | `search`, `notifications`, `platform`               |
-
-`apps/workers` is a composition root, not a module — it owns no tier, and neither do `libs/contracts` and `libs/shared`.
-
-Full layout: `../aliceut-ecom-document/conventions/backend-module-architecture.md`
-
-## Layer dependency rules (Tier 1)
+The module tiers and the `domain/` → `application/` → `infrastructure/` layering in the sibling doc repo (`conventions/backend-module-architecture.md`) are **superseded** by this section. Where they disagree, this file wins.
 
 ```
-domain/ ← application/ ← infrastructure/
+apps/<domain>/src/
+  http/<feature>/            controller, dto, service. No main.ts: apps/api mounts it.
+  http/index.ts              exports <Domain>HttpModule, the only thing apps/api imports
+  schedulers/<job>/          one folder per cron job, with its own main.ts (own image)
+  consumers/main.ts          the ONE consumer entry (image <domain>-consumer); CONSUMER_GROUP picks the group
+  consumers/<topic>/         one folder per Kafka topic or group: <topic>.consumer.ts (group, topic, handler); no main.ts
+  persistence/               TypeORM entities and repository, shared inside the domain
+  domain/                    pure logic only, no framework imports
+  config/                    env schema shared by the domain's entries
+apps/api/                    composition root: global guards, filters, OpenAPI, health. One image, one port.
+apps/outbox-relay/           the single outbox relay image: one relay for every domain's outbox rows (not per domain)
+libs/shared/                 errors, money, logging, pagination, guards, bootstrapEntry()
+libs/platform/               outbox, idempotency, health, metrics; entry points @lib/platform/relay, @lib/platform/scheduler and @lib/platform/consumer (the generic Kafka consumer runtime)
+libs/integrations/           adapters to external systems, one folder per provider (open-er-api, elasticsearch); import `@lib/integrations/<provider>` only (see libs/integrations/README.md)
+libs/contracts/              Avro schemas, generated event types, cross-domain interfaces
 ```
 
-- `domain/` has **zero** framework imports. No NestJS, no TypeORM, no class-validator.
-- `application/` imports only `domain/`. No TypeORM types leak through repository interfaces.
-- `infrastructure/` implements repository interfaces; TypeORM lives here only.
-- Cross-module access via `index.ts` public API only — no deep imports into another module's internals.
+Which file do I touch?
+- New endpoint: `apps/<domain>/src/http/<feature>/`.
+- New cron job: `apps/<domain>/src/schedulers/<job>/` (own `main.ts`, own `bootstrapEntry()` call).
+- New Kafka consumer: `apps/<domain>/src/consumers/<topic>/<topic>.consumer.ts`, registered in `consumers/registry.ts` (no per-topic `main.ts`).
+- New table or column: a raw-SQL migration plus the entity or repository in `persistence/`.
+- New event: Avro schema in `libs/contracts`, written through the outbox from `persistence/`.
+- New external-system adapter (a third-party API or generic transport): `libs/integrations/<provider>/` with an `index.ts` barrel. Product or domain logic built on it stays in the domain app.
+
+Rules (ESLint `no-restricted-imports` enforces them; `tools/lint-boundaries.spec.ts` proves each ban fires):
+- Domain apps never import each other, and `libs/*` never imports `apps/*`. Cross-domain calls go through an interface in `libs/contracts` (the API process binds it in-process) or through Kafka events.
+- `apps/api` may import only each domain's `http/index.ts` barrel. No deep imports.
+- A domain app may not import another domain's lib. Domains share only `libs/shared`, `libs/platform`, `libs/integrations` and `libs/contracts`.
+- `libs/integrations` may import only `libs/shared` and `libs/contracts` (never `libs/platform` or `apps/*`). Providers never import each other; they share only the internal `_http/` helper, which nothing outside the lib may import. Consumers import `@lib/integrations/<provider>` only, no deep paths. Domains reach an external API through a port in `libs/contracts` that the adapter implements.
+- `domain/` has **zero** framework imports: no NestJS, no TypeORM, no class-validator. It stays pure and unit-testable.
+- No repository interface or port unless a test needs a fake. Otherwise inject the TypeORM repository directly.
+- One image per scheduler and consumer entry; HTTP for all domains is the single `api` image; the outbox relay is the single `outbox-relay` image (`apps/outbox-relay`), unfiltered and not per domain.
+- Database: one shared Postgres instance, one schema per domain, no cross-schema joins or foreign keys.
+- Checkout reads price and stock through sync calls to the owning domain; the order snapshots the result into `FulfillmentItem`.
+- Auth: every app validates the JWT itself with the `libs/shared` guards.
+
+Entry points and images:
+- Add an entry by creating its `main.ts`: `apps/<domain>/src/schedulers/<job>/main.ts`, `consumers/main.ts` (there is no per-domain `outbox/` entry). The relay is the exception: it is the app `apps/outbox-relay` (one `main.ts` at the app root). It gets an image and a CI `images-check` job automatically. Image names: `<domain>-<job>`, `<domain>-consumer`, e.g. `search-consumer` (`api`, `outbox-relay` and `pricing-fx-refresh` are fixed names). A domain's consumer entry (`consumers/main.ts`) is one image for every group: it reads `CONSUMER_GROUP` (e.g. `search.offer-changed`), looks the group up in the app's `registry.ts` (an unknown name fails at start, listing the valid ones), builds that group's root module and calls `bootstrapEntry`. One container per group, all from the same image.
+- `node tools/ci/list-entries.mjs` prints every discovered entry (`--format=matrix` is the CI form). The names and ports of the three fixed entries (`api`, `outbox-relay`, `pricing-fx-refresh`) live in `PORTS`, and the port of each domain consumer image (`search-consumer`) live in `PORTS` in that script.
+- One `Dockerfile`: `docker build --target entry --build-arg ENTRY_IMAGE=<image> [--build-arg HEALTH_PORT=<n>] .`. `tools/ci/build-entry.mjs --image=<image>` bundles the entry with esbuild into `dist/entries/<image>/main.js` (first-party code bundled, `node_modules` external and supplied by the production-deps layer) plus `externals.json`, the packages the bundle requires. TypeScript is compiled per file with `ts.transpileModule` (`isolatedModules` on) so Nest decorator metadata is emitted; type checking is `npm run typecheck` (`tsc --noEmit`, run in the `typecheck-and-build` CI job). The image holds only that bundle. CI (`images-check`) builds each image and smoke-checks that every external resolves in it.
+- `docker-compose.yml` selects an image with `target:` plus `args:` (`ENTRY_IMAGE`, `HEALTH_PORT`); the `target: api|pricing-fx-refresh|outbox-relay` aliases need the same build args (a bare target fails: `ENTRY_IMAGE` is required); consumer services use `target: entry` directly. A new scheduler or app entry needs a `PORTS` entry (`port`, the local default; every process reads it from the one env var `PORT`) in `tools/ci/list-entries.mjs`; the one consumer image of an app (`search-consumer`) has its own `PORTS` entry. Without the entry discovery throws and CI fails. A new compose service also needs its args and runtime env (for search consumers, copy a service and change `container_name`, `CONSUMER_GROUP` and `SERVICE_NAME`; image, build args and the rest come from the `x-search-consumer` anchors).
 
 ---
 
@@ -70,7 +95,7 @@ Full patterns: `../aliceut-ecom-document/conventions/backend-coding-standards.md
 
 - Every domain state change that propagates externally (product, offer, inventory, order, KYC, moderation) publishes via outbox.
 - The `platform.outbox_event` row is written in the **same Postgres transaction** as the domain change.
-- No direct Kafka publish from application code — only the outbox relay (in `apps/workers`) publishes to Kafka.
+- No direct Kafka publish from application code — only the outbox relay (`apps/outbox-relay`) publishes to Kafka.
 - Elasticsearch updated **async from Kafka events** — never sync from API handlers.
 - Email and in-app notifications driven by Kafka consumers — never inline in handlers.
 - Every event must have: `event_id` (UUIDv7), `event_type`, `event_version`, `occurred_at`, `correlation_id`, `payload`.
@@ -138,7 +163,7 @@ All paths relative to the sibling `aliceut-ecom-document/` repo:
 
 | Concern | File |
 |---------|------|
-| Module tiers, layer rules, CQRS-lite, outbox | `conventions/backend-module-architecture.md` |
+| Outbox pattern (module tiers and layer rules in this file's "Where code goes" win) | `conventions/backend-module-architecture.md` |
 | TypeScript config, ESLint, money patterns, DTOs, errors | `conventions/backend-coding-standards.md` |
 | Kafka event envelope, Avro, consumer idempotency, DLQ | `conventions/kafka-events.md` |
 | JWT claims, refresh token storage, TTLs | `conventions/auth-jwt-design.md` |
@@ -177,4 +202,6 @@ Full checklist: `../aliceut-ecom-document/guidelines/development-flow.md §11`
 
 **Tests**
 - [ ] New API endpoint has Supertest integration test
-- [ ] New Tier 1 handler has unit tests (happy path + error path)
+- [ ] New handler or service has unit tests (happy path + error path)
+- [ ] New scheduler has its own `main.ts`, env schema and health/metrics port, and builds as its own image
+- [ ] New search consumer group is a `consumers/<topic>/<topic>.consumer.ts` plus one line in `consumers/registry.ts` (it runs from the shared `search-consumer` image via `CONSUMER_GROUP`)

@@ -133,7 +133,9 @@ Copy the example env files and fill in development values. Never commit `.env` f
 ```bash
 # Run from inside aliceut-ecom-backend/
 cp apps/api/.env.example     apps/api/.env
-cp apps/workers/.env.example apps/workers/.env
+cp apps/pricing/.env.example apps/pricing/.env
+cp apps/search/.env.example  apps/search/.env
+cp apps/outbox-relay/.env.example apps/outbox-relay/.env
 ```
 
 Required variables per service are documented in [backend-coding-standards.md §6.2](../conventions/backend-coding-standards.md#6-environment-config). Commit `.env.example` files alongside source code with placeholder values (no secrets).
@@ -185,16 +187,18 @@ Compose services:
 | Service | Port | Purpose |
 |---------|------|---------|
 | `api` | 3000 | NestJS HTTP API |
-| `workers` | — | Outbox relay + Kafka consumers |
+| `outbox-relay` | 3003 | The single outbox relay, for every domain |
+| `pricing-fx-refresh` | 3002 | FX rate refresh scheduler |
+| `search-<topic>-consumer` (12, profile `search`) | 3010 | One search consumer group each, all from the one `search-consumer` image |
 | `postgres` | 5432 | Primary DB |
 | `mongodb` | 27017 | Audit/activity logs |
 | `redis` | 6379 | JWT revocation keys, cache |
 | `minio` | 9000 / 9001 | Object storage / console |
 | `minio-init` | — | One-shot bucket creation |
 | `kafka` | 29092 | Event bus |
-| `kafka-init` | — | One-shot topic creation; `workers` waits for it |
+| `kafka-init` | — | One-shot topic creation; `outbox-relay` and the consumers wait for it |
 | `schema-registry` | 8081 | Avro schema registry |
-| `schema-init` | — | One-shot that registers the backend's Avro subjects ([ADR-0012](../decisions/0012-avro-subjects-registered-by-ci-and-schema-init.md)); `workers` waits for it |
+| `schema-init` | — | One-shot that registers the backend's Avro subjects ([ADR-0012](../decisions/0012-avro-subjects-registered-by-ci-and-schema-init.md)); `outbox-relay` and the consumers wait for it |
 | `kafka-ui` | 8080 | Kafka topic browser (provectus/kafka-ui) |
 | `elasticsearch` | 9200 | Search index |
 | `mailpit` | 8025 / 1025 | Email sink — web inbox / SMTP |

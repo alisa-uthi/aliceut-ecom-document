@@ -11,7 +11,7 @@
 - Price priority: SALE (within its time window) beats LIST. Price type and current time are the only inputs — account type and quantity are not (`B2B_TIER` dropped from V1, [BRD § Amendments](../requirements/BRD.md#amendments))
 - SALE must have starts_at < ends_at; system auto-reverts to LIST after ends_at; overlapping SALE periods on the same offer rejected
 - At most one active LIST price per offer; a second one is rejected with an explicit error. Currency is not part of this key, because the offer has only one
-- FX stale (`now() - as_of > FX_STALE_AFTER_HOURS`, env, whole hours, default `24`): the converted amount is **still returned**, flagged `fxStale: true`, and the UI labels it an indicative rate. The conversion is omitted only when the currency pair has no FX row at all
+- FX stale (`now() - as_of > FX_STALE_AFTER_HOURS`, env, whole hours, default `36`): the converted amount is **still returned**, flagged `fxStale: true`, and the UI labels it an indicative rate. The conversion is omitted only when the currency pair has no FX row at all
 
 ## Diagram
 
@@ -49,7 +49,7 @@ graph TD
         EFF["Effective price resolved\nin the offer native currency"]
         CCY_Q{"Offer native currency ==\nbuyer display currency?"}
         ROW_Q{"fx_rate row exists\nfor the pair?"}
-        STALE_Q{"now - as_of >\nFX_STALE_AFTER_HOURS (default 24)?"}
+        STALE_Q{"now - as_of >\nFX_STALE_AFTER_HOURS (default 36)?"}
         EXACT["Display echoes native amount\nfxRate null / fxStale false"]
         APPROX["Convert via cached FX rate\nPrefix approx / Tooltip: Estimated in CCY\nfxAsOf = as_of / fxStale false"]
         INDICATIVE["Convert anyway\nfxStale true\nUI labels it an indicative rate"]
