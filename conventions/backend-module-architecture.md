@@ -10,7 +10,7 @@
 
 | Section | Description |
 |---------|-------------|
-| [1. Repository structure](#1-repository-structure) | Monorepo layout: one app per domain, `apps/api`, `apps/outbox-relay`, and four shared libs |
+| [1. Repository structure](#1-repository-structure) | Monorepo layout: one app per domain, `apps/api`, `apps/outbox-relay`, and the shared libs |
 | [2. Domain app layout](#2-module-tiers) | The folders inside `apps/<domain>/src` and what goes in each |
 | [3. Dependency rules](#3-layer-dependency-rules) | Allowed and forbidden imports, enforced by ESLint |
 | [4. CQRS-lite pattern](#4-cqrs-lite-pattern) | Query and command classes with plain handlers, no `@nestjs/cqrs` |
@@ -102,7 +102,7 @@ apps/pricing/src/                          apps/search/src/
 │   ├── display-rate/                      ├── consumers/
 │   ├── pricing-http.module.ts             │   ├── main.ts, registry.ts
 │   └── index.ts                           │   ├── search-consumer.ts, search-consumer.module.ts
-├── schedulers/fx-refresh/                 │   └── <topic>/<topic>.consumer.ts   (12 groups)
+├── schedulers/fx-refresh/                 │   └── <topic>/<topic>.consumer.ts   (one folder per group)
 │   ├── main.ts, fx-refresh.module.ts      ├── index/    products index mapping, start-up check, lock
 │   ├── fx-rate.scheduler.ts               ├── writer/   product index writer, Painless scripts
 │   └── refresh-fx-rates.handler.ts        ├── config/, database/, health/
@@ -111,7 +111,7 @@ apps/pricing/src/                          apps/search/src/
 └── config/
 ```
 
-**Each app owns its entry points' wiring.** A domain's `config/` holds the env schema its entries share; each entry builds its own root module (its config, logger, health, DataSource, metrics). The three things every entry needs, `bootstrapEntry()`, the health module and the metrics route, come from `libs/shared` and `libs/platform` (§10, §11).
+**Each app owns its entry points' wiring.** A domain's `config/` holds the env schema its entries share; each entry builds its own root module (its config, logger, health, DataSource, metrics). The things every entry needs, `bootstrapEntry()`, the health module and the metrics route, come from `libs/shared` and `libs/platform` (§10, §11).
 
 **Duplication across consumer folders is intended.** Each `consumers/<topic>/` owns its handler. Two handlers that differ by one boolean (`seller-suspended` and `seller-reinstated`) stay two files, so a change to one consumer never touches another. Only the wiring is shared, through the registry.
 
@@ -141,7 +141,7 @@ Forbidden:
 - A domain app importing another domain app. Cross-domain calls go through an interface in `libs/contracts` (§7) or through Kafka events.
 - Any `libs/*` importing `apps/*`.
 - `domain/` importing anything from a framework (NestJS, TypeORM, class-validator). It stays pure and unit-testable.
-- A domain app importing another domain's lib. Domains share only the four shared libs.
+- A domain app importing another domain's lib. Domains share only `libs/shared`, `libs/platform`, `libs/integrations` and `libs/contracts`.
 - `libs/integrations` importing `libs/platform` or `apps/*`, one provider importing another, or any code outside the lib importing `@lib/integrations/_http` or a deep provider path (§11).
 
 Schemas: one shared Postgres instance, one schema per domain, and no cross-schema joins or foreign keys in application code.
@@ -405,7 +405,7 @@ There is no `apps/workers`. A scheduler, a consumer group and the outbox relay a
 <a id="11-shared-library-libsshared"></a>
 ## 11. Shared libraries
 
-Four libs hold everything shared. All of them are technical: none holds a domain entity or business rule, and none imports an app.
+The shared code is in these libs. All of them are technical: none holds a domain entity or business rule, and none imports an app.
 
 ### `libs/shared`
 

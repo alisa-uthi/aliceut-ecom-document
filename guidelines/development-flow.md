@@ -189,7 +189,7 @@ Compose services:
 | `api` | 3000 | NestJS HTTP API |
 | `outbox-relay` | 3003 | The single outbox relay, for every domain |
 | `pricing-fx-refresh` | 3002 | FX rate refresh scheduler |
-| `search-<topic>-consumer` (12, profile `search`) | 3010 | One search consumer group each, all from the one `search-consumer` image |
+| `search-<topic>-consumer` (one per group, profile `search`) | 3010 | One search consumer group each, all from the one `search-consumer` image |
 | `postgres` | 5432 | Primary DB |
 | `mongodb` | 27017 | Audit/activity logs |
 | `redis` | 6379 | JWT revocation keys, cache |
@@ -207,7 +207,7 @@ Compose services:
 | `prometheus` | 9090 | Metrics scrape and storage |
 | `grafana` | 3200 | Dashboards over Loki and Prometheus |
 
-Every service above is V1 — the observability four are not a later addition, and nothing here is optional for a working local stack. The table is the port map; the authoritative service, module-library and application counts are published in [architecture-overview.md § 10](../architecture-overview.md#deployment-topology) and are not restated here.
+Every service above is V1 — the observability stack is not a later addition, and nothing here is optional for a working local stack. The table is the port map; the authoritative service, module-library and application counts are published in [architecture-overview.md § 10](../architecture-overview.md#deployment-topology) and are not restated here.
 
 **Where outbound email goes.** Nothing in development sends real mail. The notification consumer's SMTP transport points at `mailpit:1025`, and every message it produces — email verification links, KYC decisions, low-stock digests, order confirmations — lands in the Mailpit inbox at `http://localhost:8025`, where links are clickable. That inbox is the way to verify an email-producing flow end to end; there is no other sink and no provider account to configure. Mailpit holds mail in memory and has no volume, so a `docker compose restart mailpit` empties it.
 

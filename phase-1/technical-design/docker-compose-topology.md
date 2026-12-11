@@ -68,7 +68,7 @@ Dev, sit and uat are deployed from `aliceut-ecom-utility-pipeline`, which holds 
 <a id="service-inventory"></a>
 ## 2. Service inventory
 
-There is no `workers` service. The backend is app-per-domain: one shared HTTP API image, and each scheduler, Kafka consumer and the outbox relay is its own entry point and its own image (backend `CLAUDE.md`, "Where code goes"). Every service below exists in `docker-compose.yml` today; the count is published in [architecture-overview.md § 10](../../architecture-overview.md#deployment-topology), not here.
+There is no `workers` service. The backend is app-per-domain: one shared HTTP API image, and each scheduler, Kafka consumer and the outbox relay is its own entry point and its own image (backend `CLAUDE.md`, "Where code goes"). Every service below exists in `docker-compose.yml` today; the overview lists them at [architecture-overview.md § 10](../../architecture-overview.md#deployment-topology).
 
 ### Application services
 
@@ -79,13 +79,13 @@ All are built from the one backend `Dockerfile` (§7). Every process reads its l
 | `api` | `api` | `api` | 3000 | `3000:3000` | The one HTTP API image; mounts every domain's `http/` module (`apps/api`) |
 | `outbox-relay` | `outbox-relay` | `outbox-relay` | 3003 | none | The single outbox relay for every domain's `platform.outbox_event` rows (`apps/outbox-relay`); not per domain; single replica (holds a Postgres advisory lock) |
 | `pricing-fx-refresh` | `pricing-fx-refresh` | `pricing-fx-refresh` | 3002 | none | FX rate refresh scheduler (`apps/pricing/src/schedulers/fx-refresh`); single replica (advisory lock) |
-| `search-<topic>-consumer` (12 services) | `search-consumer` (one image for all) | `entry` | 3010 | none | One container per search consumer group; profile `search`. See below |
+| `search-<topic>-consumer` (one service per group) | `search-consumer` (one image for all) | `entry` | 3010 | none | One container per search consumer group; profile `search`. See below |
 
-The 12 search consumer services (`apps/search/src/consumers/<topic>/`), each running group `search.<topic>` with `SERVICE_NAME=aliceut-search-<topic>`:
+The search consumer services (`apps/search/src/consumers/<topic>/`), each running group `search.<topic>` with `SERVICE_NAME=aliceut-search-<topic>`:
 
 `product-changed`, `offer-changed`, `inventory-changed`, `reservation-expired`, `seller-suspended`, `seller-reinstated`, `suspension-expired`, `seller-profile-changed`, `listing-flagged`, `listing-removed`, `listing-soft-deleted`, `fx-rate-updated`. Service names are `search-<topic>-consumer`, container names `aliceut_search_<topic_with_underscores>_consumer`.
 
-All twelve share one build and one image tag (`aliceut-backend-search-consumer:local`) and differ only in `container_name`, `CONSUMER_GROUP` and `SERVICE_NAME` ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)). They sit behind the compose profile `search`: a plain `docker compose up -d` skips them, `docker compose --profile search up -d` starts them. Each is memory-limited (`mem_limit`, see the compose file), so the opt-in saves up to twelve such limits of RAM.
+They all share one build and one image tag (`aliceut-backend-search-consumer:local`) and differ only in `container_name`, `CONSUMER_GROUP` and `SERVICE_NAME` ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)). They sit behind the compose profile `search`: a plain `docker compose up -d` skips them, `docker compose --profile search up -d` starts them. Each is memory-limited (`mem_limit`, see the compose file), so the opt-in saves one such limit of RAM per consumer container left out.
 
 **Domains with no code yet have no service.** `catalog`, `orders`, `inventory`, `cart`, `identity`, `seller`, `admin` and `notifications` are planned: each is created as `apps/<domain>` when built, its HTTP side is mounted by the existing `api` service, and each scheduler or consumer entry it adds is a new image plus a new compose service (§6, "Adding a service"). Nothing in this file is staged under a placeholder service name.
 
@@ -122,7 +122,7 @@ All twelve share one build and one image tag (`aliceut-backend-search-consumer:l
 ## 3. Networks
 
 ```
-aliceut_backend    api, outbox-relay, pricing-fx-refresh, the 12 search-*-consumer services,
+aliceut_backend    api, outbox-relay, pricing-fx-refresh, the search-*-consumer services,
                    postgres, mongodb, elasticsearch, elasticvue, kafka, kafka-init,
                    schema-registry, schema-init, kafka-ui, minio, minio-init, redis, mailpit,
                    alloy, loki, prometheus, grafana
@@ -207,7 +207,7 @@ Each variable belongs to the entry that reads it. Add a variable to the service 
 | `search-*-consumer` | `DATABASE_URL`, `ELASTICSEARCH_NODE`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `DB_POOL_SIZE` (compose default `2`, override with `SEARCH_CONSUMER_DB_POOL_SIZE`), `PORT=3010`, and the two per-service values `CONSUMER_GROUP` and `SERVICE_NAME`. Retry and session tuning (`SEARCH_CONSUMER_RETRY_*`, `SEARCH_CONSUMER_SESSION_TIMEOUT_MS`) and dead-letter producer settings are not set by compose; defaults are in `apps/search/.env.example` |
 | `kafka-init` | `KAFKA_BOOTSTRAP`, `KAFKA_TOPIC_RETENTION_MS` (7 days), `KAFKA_AUTH_TOPIC_RETENTION_MS` (24 hours for the three `auth.*` topics, whose payloads carry a raw single-use credential token). Raising the first without raising `PROCESSED_EVENT_RETENTION_DAYS` (14) breaks the dedupe ordering the DLQ replay depends on |
 
-Why the pool size matters: the compose comment sizes `DB_POOL_SIZE` against Postgres `max_connections` — twelve consumer processes times the pool, plus `api`, the relay and the scheduler, and each consumer holds one more dedicated connection for the index-bootstrap lock while it starts.
+Why the pool size matters: the compose comment sizes `DB_POOL_SIZE` against Postgres `max_connections` — the consumer processes times the pool, plus `api`, the relay and the scheduler, and each consumer holds one more dedicated connection for the index-bootstrap lock while it starts.
 
 ### 5.4 Variables that no longer exist, and domains that have none yet
 
@@ -225,9 +225,9 @@ Lives at `aliceut-ecom-backend/docker-compose.yml` (§1) and is the source for e
 ### Structure
 
 - **`x-app-env`** anchor: the environment shared by `api` (logger, `METRICS_PATH`, `DATABASE_URL`, `MONGODB_URI`, `ELASTICSEARCH_NODE`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `MINIO_PUBLIC_ENDPOINT`, `JWT_REFRESH_TTL_SECONDS`, `IDEMPOTENCY_KEY_TTL_HOURS`).
-- **`x-search-consumer-env`** anchor: environment shared by the 12 consumers (pool size, logger, `PORT: 3010`, `DATABASE_URL`, `ELASTICSEARCH_NODE`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`).
+- **`x-search-consumer-env`** anchor: environment shared by the consumers (pool size, logger, `PORT: 3010`, `DATABASE_URL`, `ELASTICSEARCH_NODE`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`).
 - **`x-search-consumer`** anchor: profile `search`, the shared build (`target: entry`, `ENTRY_IMAGE: search-consumer`, `HEALTH_PORT: 3010`), the shared image tag, `restart: unless-stopped`, the memory limit, the network, the shared `depends_on` and the healthcheck.
-- **Services**, in file order: `api`; the 12 search consumers; `outbox-relay`; `pricing-fx-refresh`; then infrastructure (`postgres`, `mongodb`, `elasticsearch`, `elasticvue`, `kafka`, `kafka-init`, `schema-registry`, `schema-init`, `minio`, `minio-init`, `redis`, `kafka-ui`, `mailpit`, `alloy`, `loki`, `prometheus`, `grafana`).
+- **Services**, in file order: `api`; the search consumers; `outbox-relay`; `pricing-fx-refresh`; then infrastructure (`postgres`, `mongodb`, `elasticsearch`, `elasticvue`, `kafka`, `kafka-init`, `schema-registry`, `schema-init`, `minio`, `minio-init`, `redis`, `kafka-ui`, `mailpit`, `alloy`, `loki`, `prometheus`, `grafana`).
 
 ### Application services
 
@@ -263,7 +263,7 @@ A search consumer service is the anchor plus four per-service fields, nothing el
       SERVICE_NAME: aliceut-search-offer-changed
 ```
 
-The compose comment records two runtime facts worth keeping here. Each consumer creates or verifies the `products` index at start-up under a Postgres advisory lock, so all twelve can start together. A group may be scaled only up to its topic's partition count; `kafka-init` creates every topic with one partition, so each group is one container.
+The compose comment records two runtime facts worth keeping here. Each consumer creates or verifies the `products` index at start-up under a Postgres advisory lock, so all of them can start together. A group may be scaled only up to its topic's partition count; `kafka-init` creates every topic with one partition, so each group is one container.
 
 ### Healthchecks
 
@@ -300,7 +300,7 @@ The `Dockerfile` also bakes a `HEALTHCHECK` (busybox `wget` on `HEALTH_PORT`, on
 
 ### `kafka-init`
 
-Topics are created by `docker/kafka/create-topics.sh`: the standard event topics and `STANDARD` list at `KAFKA_TOPIC_RETENTION_MS`, the three `auth.*` topics at `KAFKA_AUTH_TOPIC_RETENTION_MS`, one `<group>.dlq` per consumer group (including the twelve `search.*` groups), the three DLQs fed only by `auth.*` consumers at the 24-hour value, and `email.outbound.dlq`. The script is the single owner of these lists; keep them in step with [kafka-events.md](./kafka-events.md). Broker auto-creation is off precisely so this script is the only thing that creates a topic: an auto-created topic would take the broker's 7-day default and silently override the 24 hours the `auth.*` topics are specified at. See §9 for the reasoning on the DLQ lists.
+Topics are created by `docker/kafka/create-topics.sh`: the standard event topics and `STANDARD` list at `KAFKA_TOPIC_RETENTION_MS`, the three `auth.*` topics at `KAFKA_AUTH_TOPIC_RETENTION_MS`, one `<group>.dlq` per consumer group (including every `search.*` group), the three DLQs fed only by `auth.*` consumers at the 24-hour value, and `email.outbound.dlq`. The script is the single owner of these lists; keep them in step with [kafka-events.md](./kafka-events.md). Broker auto-creation is off precisely so this script is the only thing that creates a topic: an auto-created topic would take the broker's 7-day default and silently override the 24 hours the `auth.*` topics are specified at. See §9 for the reasoning on the DLQ lists.
 
 ### Adding a service
 
@@ -459,7 +459,7 @@ The observability stack is a second, independent root: `alloy` and `grafana` wai
 
 ### The Elasticsearch index is not a service in this graph
 
-There is no `elasticsearch-init` container and there will not be one. The search app creates the `products` index itself: every search consumer process runs `ProductsIndexBootstrap` in `onModuleInit`, before its consumer starts, under a Postgres advisory lock (waiters poll `pg_try_advisory_lock` for up to 120 s), so twelve simultaneous starts are safe and no consumer can index a document into a missing or unmapped index. It reads the index, creates it with the mapping if absent, warns on drift if present, and never mutates a live index; a failure (Elasticsearch down, mapping drift) stops the process. A mapping change therefore makes an existing local index fail that check once, and the local index must be deleted after changing the mapping (`apps/search/README.md`).
+There is no `elasticsearch-init` container and there will not be one. The search app creates the `products` index itself: every search consumer process runs `ProductsIndexBootstrap` in `onModuleInit`, before its consumer starts, under a Postgres advisory lock (waiters poll `pg_try_advisory_lock` for up to 120 s), so simultaneous starts are safe and no consumer can index a document into a missing or unmapped index. It reads the index, creates it with the mapping if absent, warns on drift if present, and never mutates a live index; a failure (Elasticsearch down, mapping drift) stops the process. A mapping change therefore makes an existing local index fail that check once, and the local index must be deleted after changing the mapping (`apps/search/README.md`).
 
 `minio-init` looks like a precedent and is not one. Buckets must exist before *any* process starts, and several services touch them; this index has one moment it is needed, which is inside the processes that write it. A one-shot init container would instead race the migrations and the app, need its own image carrying an Elasticsearch client, and make the index conditional on someone remembering to include it in their `docker compose up`. `kafka-init` is not the counter-example it looks like: its work is per topic rather than per process, several services depend on its output, and one of its settings is a security control no application code could apply to a topic the broker had already created.
 
@@ -493,7 +493,7 @@ cp docker/.env.compose.example .env
 # Start everything except the search consumers: api, outbox-relay, pricing-fx-refresh + infra
 docker compose up -d
 
-# ...or add the 12 search consumers (profile "search")
+# ...or add the search consumers (profile "search")
 docker compose --profile search up -d
 
 # ...or start only the infra you need and run the apps on the host (see "Host mode" below)
@@ -598,7 +598,7 @@ The health response contract is [api-design/health.md](./api-design/health.md); 
 - **The endpoint** is `GET /api/v1/health` on each process's own `PORT`, unpublished to the host for every process except `api`, and called by the compose healthcheck. It sits under the global prefix and has no unversioned alias, which is why the probes target the prefixed path — a healthcheck on `/health` would 404 forever and the container would never become healthy.
 - **Healthy means more than "the port answers."** Each entry reports what it exists to do: the relay reports its advisory lock and backlog, and a search consumer reports its Kafka partition assignment alongside Postgres, Kafka, Schema Registry and Elasticsearch (all fatal for a consumer). A running consumer whose partitions were all revoked is visible as `aliceut_consumer_assigned_partitions == 0`, which is what makes a silent consumer visible without reading a screen.
 - **The gauges the alert rules evaluate** are on `METRICS_PATH` (`/metrics`) of the process that owns them: `aliceut_outbox_pending`, `aliceut_outbox_oldest_pending_age_seconds`, `aliceut_outbox_failed` and `aliceut_outbox_relay_lock_held` on `outbox-relay`; `aliceut_consumer_assigned_partitions` (labelled by consumer group) on each search consumer. Names are owned by `health.md` and the apps; the `prometheus` service in §6 scrapes them, one job per process.
-- **Dashboards and alerts keyed on image names** must use the compose service name or the `group` label, not an image name: all twelve search consumers share the `search-consumer` image ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)).
+- **Dashboards and alerts keyed on image names** must use the compose service name or the `group` label, not an image name: all the search consumers share the `search-consumer` image ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)).
 
 The division of labour is deliberate: the health endpoint is for the container probe, the metrics path for alert rules and dashboard history.
 
@@ -628,7 +628,7 @@ No antivirus or scanner sidecar runs in V1. A seller can upload a file that is a
 ## 13. [DESIGN DECISIONS]
 
 - **[DESIGN DECISION]** Each code repo owns the local compose for what it defines: the backend repo runs every service except the portals, the frontend repo runs the three nginx portals ([ADR-0028](../../decisions/0028-compose-lives-in-the-code-repos-infra-repo-retired.md)). The former `aliceut-ecom-infra` repo is retired. No bind mount leaves its repo, so a service or config change is one PR. Dev, sit and uat are deployed from `aliceut-ecom-utility-pipeline`, layered over these files.
-- **[DESIGN DECISION]** One image per runtime entry, one shared `Dockerfile`, no `workers` container. HTTP for every domain is the single `api` image; each scheduler and consumer entry is its own image and its own compose service; the outbox relay is the single `outbox-relay` image, not per domain. This replaces the earlier single `workers` process that hosted the relay, every consumer and every scheduler: one failing consumer group or job no longer takes the others down, and each entry scales and restarts on its own. Search consumers are the one exception to one-image-per-entry: twelve groups run from one `search-consumer` image, one container each, selected by `CONSUMER_GROUP` ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)).
+- **[DESIGN DECISION]** One image per runtime entry, one shared `Dockerfile`, no `workers` container. HTTP for every domain is the single `api` image; each scheduler and consumer entry is its own image and its own compose service; the outbox relay is the single `outbox-relay` image, not per domain. This replaces the earlier single `workers` process that hosted the relay, every consumer and every scheduler: one failing consumer group or job no longer takes the others down, and each entry scales and restarts on its own. Search consumers are the one exception to one-image-per-entry: every search group runs from one `search-consumer` image, one container each, selected by `CONSUMER_GROUP` ([ADR-0038](../../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md)).
 - **[DESIGN DECISION]** Every process reads its listen port from the one env var `PORT`, and every process serves `GET /api/v1/health` and `METRICS_PATH` on it. There is no per-process port variable. Unpublished processes (`outbox-relay`, `pricing-fx-refresh`, the search consumers) are probed inside the container and scraped inside the network.
 - **[DESIGN DECISION]** Kafka uses KRaft mode (no ZooKeeper). `apache/kafka:3.8.0` ships with KRaft; a `CLUSTER_ID` is pre-generated. This removes ZooKeeper as a dependency, reducing the compose service count.
 - **[DESIGN DECISION]** Kafka advertises two client listeners, `INTERNAL://kafka:9092` and `EXTERNAL://localhost:29092`. A broker can advertise only one address per listener, and `kafka:9092` is unresolvable from the host while `localhost:29092` is unreachable from inside the network. Publishing host port 9092 is deliberately avoided: a host client connecting there would be redirected to `kafka:9092` and fail confusingly. In-network clients (the application services, `schema-registry`, `kafka-ui`) use `KAFKA_BROKERS=kafka:9092`; host tooling and host-mode development use `localhost:29092`.
