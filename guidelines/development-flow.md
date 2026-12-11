@@ -243,7 +243,12 @@ See [database-migrations.md](../conventions/database-migrations.md) for full mig
 npm run seed:dev
 ```
 
-The seed script is defined in `apps/api/package.json` inside `aliceut-ecom-backend/`. It calls `POST /internal/dev/seed` on a running API. Start the API first.
+The seed is the root `package.json` script `seed:dev` in `aliceut-ecom-backend/`, implemented in `tools/dev/seed/`. It is a Node tool, not an API endpoint: identity, seller and inventory have no apps yet, so it reads `DATABASE_URL` from the environment and writes to Postgres directly in one transaction. It needs the migrations applied (Step 5) but no running API. It runs only when `NODE_ENV` is unset, `development`, `test` or `local` and `DATABASE_URL` points at `localhost`, `127.0.0.1`, `::1` or the compose service `postgres`; anything else exits with code 2. For a shared dev database set `SEED_ALLOW_REMOTE_HOST=<exact host>`; the ADMIN demo account is then still refused unless `SEED_ALLOW_REMOTE_ADMIN=1` is also set.
+
+- Idempotent: ids are deterministic UUIDv5 values and every insert is `ON CONFLICT DO NOTHING`. A second run reports every count as 0.
+- It also appends the `seller.profile_changed`, `product.changed`, `offer.changed` and `inventory.changed` outbox rows in the same transaction, so the local `outbox-relay` and the search consumers index the catalogue. Pass `-- --no-events` to skip them.
+- The 100 products are a curated stand-in modelled on the Kaggle "Amazon Product Data" shape, not the Kaggle dataset itself. `tools/dev/seed/data/README.md` explains how to swap in the real data.
+- It is dev tooling and an explicit exception to the no-cross-schema rule. Never use it as a test fixture and never import it from a spec outside `tools/dev/seed/`.
 
 ### Step 7 — Start the applications
 
