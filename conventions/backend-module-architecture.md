@@ -1,7 +1,8 @@
 # Module Architecture
 
 **Status:** Complete  
-**Source of truth:** [architecture-overview §10](../architecture-overview.md), [BRD v1.4](../phase-1/requirements/BRD.md)
+**Source of truth:** [architecture-overview §10](../architecture-overview.md), [BRD v1.4](../phase-1/requirements/BRD.md)  
+**Superseded in part:** the backend repo's `CLAUDE.md` ("Where code goes") replaces the tiers and `apps/workers` layout below with app-per-domain. [ADR-0038](../decisions/0038-external-adapters-in-libs-integrations-and-one-search-consumer-image.md) adds `libs/integrations` (external-system adapters, Elasticsearch generic transport) and the single `search-consumer` image selected by `CONSUMER_GROUP`; where it disagrees with §1, §2.3, §10 or §12, the ADR wins.
 
 ---
 
