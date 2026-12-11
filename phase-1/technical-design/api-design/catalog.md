@@ -48,6 +48,10 @@
 
 Rows with a non-null `inactive_at` never participate. Account type and quantity are not inputs to price resolution. `effectivePrice.compareAtAmount` is the offer's live `LIST` amount when the resolved `priceType` is `SALE`, which is what enables the struck-through original price display (US-B-05), and is `null` when `priceType` is `LIST`. `amount` and `compareAtAmount` are strings (money-as-string convention). See [pricing.md](pricing.md#get-effective-price) for the single-offer form of the same resolution.
 
+**Cross-module reads.** The SQL in the sequence diagrams below names the tables the data comes from, not a single JOIN. Catalog reads only `catalog.*`; seller eligibility and `business_name` (`seller.seller_profile`), live price rows and FX (`pricing.*`) and stock (`inventory.stock`) reach it through ports in `libs/contracts` (`SELLER_DIRECTORY`, `PRICING_OFFER_PRICE_READER`, `PRICING_DISPLAY_RATE_READER`, `INVENTORY_STOCK_READER`). Until `apps/seller` and `apps/inventory` exist, the API composition root binds the seller and stock ports to interim adapters that read those tables directly (`apps/api/src/interim/`). The reads of one request are separate queries, not one snapshot.
+
+**Limits and caching.** A product's variants and active offers are each read up to 200 rows, ordered by id; beyond that the list is truncated and a warning is logged. The category routes send `Cache-Control: public, max-age=60` and the tree is cached in process for the same 60 seconds. On `/offers`, `?currency` is case-insensitive (`thb` is `THB`); ranking uses the rounded `displayAmount`, the price the buyer sees.
+
 **Seller eligibility.** Every offer-returning query filters on `seller.seller_profile.kyc_status = 'APPROVED' AND suspension_status = 'ACTIVE'`. Offers from unapproved or suspended sellers are not browsable.
 
 ---
@@ -104,7 +108,9 @@ GET /catalog/categories/:categoryId
 Tag: Catalog
 Auth: PUBLIC
 ```
-**Response 200** — single category with children
+**Response 200** — single category with direct children: `{ "data": { "id", "parentId", "name", "slug", "children": [{ "id", "parentId", "name", "slug" }] } }`
+
+**Errors:** 404 `CATEGORY_NOT_FOUND` (unknown id, or an id that is not a UUID)
 
 #### Sequence
 
@@ -208,6 +214,7 @@ Auth: PUBLIC (JWT claims are not used for price resolution)
       {
         "offerId": "uuid",
         "sellerId": "uuid",
+        "sellerName": "string",
         "variantId": "uuid",
         "variantLabel": "string | null",
         "effectivePrice": {
@@ -226,7 +233,9 @@ Auth: PUBLIC (JWT claims are not used for price resolution)
 ```
 **Field semantics:**
 - `effectivePrice` (`amount`, `currency`, `priceType`, `compareAtAmount`, `saleEndsAt`) — resolved per [Offer currency and price resolution](#offer-currency-and-price-resolution).
+- `offers` lists only ACTIVE offers of eligible sellers that have a live `LIST` price; an offer with no live price cannot be shown and is left out. Order is by offer id (creation order); use the offers endpoint for price order.
 - `availableQty` is `COALESCE(on_hand_qty - reserved_qty, 0)` — an offer with no `inventory.stock` row is returned with `availableQty: 0`, not omitted.
+- `sellerName` is `seller.seller_profile.business_name` of the offer's seller (US-B-05 "seller name"); the PDP needs it without a second call. Added to match the offers endpoint.
 - `variantId` is never null: every offer references a variant ([ADR-0013](../../../decisions/0013-offer-requires-variant.md)). `variantLabel` is read from the variant's `attributes.variantLabel`; the column holds no label of its own ([ADR-0002](../../../decisions/0002-variant-label-lives-in-attributes.md)).
 - No `currency` query param and no FX conversion on this endpoint. For a buyer display currency use `GET /catalog/products/:id/offers?currency=` or `GET /pricing/offers/:id/effective-price?currency=`.
 
@@ -306,8 +315,11 @@ Auth: PUBLIC
 - `effectivePrice` (`amount`, `currency`, `priceType`, `compareAtAmount`, `saleEndsAt`) — resolved per [Offer currency and price resolution](#offer-currency-and-price-resolution).
 - `effectivePrice.displayAmount` / `displayCurrency` / `fxRate` / `fxAsOf` / `fxStale` — the `?currency` rendering of the same amount, a **browse-time estimate only**, per [pricing.md § Display-currency fields](pricing.md#fx-display-fields).
 - `availableQty` is `COALESCE(on_hand_qty - reserved_qty, 0)`.
+- **Order and default offer (FR-P-05, US-P-05).** `data` is ordered by `effectivePrice.displayAmount` ascending, compared as decimals: the lowest price in the buyer's display currency first, so `data[0]` is the default offer. An offer whose `displayAmount` is `null` (no FX row for its pair) cannot be compared and sorts after every priced offer. Equal prices, and all unpriced offers among themselves, are ordered by ascending offer `id` (UUIDv7, so the earlier-created offer wins); the result never depends on row order. An offer with no live `LIST` price is omitted. `availableQty` plays no part in the order.
+- Until the identity module exists the `Bearer` preference step is skipped: the display currency is `?currency`, else the Auto rule.
+- An unsupported `currency` is a `422` even when the product has no offers.
 
-**Errors:** 404 product not found, 422 `currency` not supported
+**Errors:** 404 product not found (`PRODUCT_NOT_FOUND`; a `REMOVED` product is not found), 422 `currency` not supported (`CURRENCY_NOT_SUPPORTED`), 400 `currency` not a three-letter code
 
 #### Sequence
 
