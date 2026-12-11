@@ -47,7 +47,7 @@ Rules, applied to `POST /auth/login`, `POST /auth/forgot-password` and `POST /au
 | `POST` | [`/auth/register`](#registration) | PUBLIC | Register new buyer account and open a session |
 | `POST` | [`/auth/login`](#login-local) | PUBLIC | Portal-scoped login with email + password |
 | `POST` | [`/auth/refresh`](#refresh-token) | PUBLIC | Rotate refresh token pair |
-| `POST` | [`/auth/logout`](#logout) | JWT | Revoke current session (refresh token read from cookie) |
+| `POST` | [`/auth/logout`](#logout) | PUBLIC (refresh cookie) | Revoke current session; authenticated by the refresh-token cookie, so it works with an expired access token |
 | `POST` | [`/auth/logout-all`](#logout-all-sessions) | JWT | Revoke all sessions |
 | `POST` | [`/auth/verify-email`](#email-verification) | PUBLIC | Consume email verification token |
 | `POST` | [`/auth/resend-verification`](#resend-verification-email) | JWT | Re-send verification email |
@@ -64,6 +64,22 @@ Rules, applied to `POST /auth/login`, `POST /auth/forgot-password` and `POST /au
 ### Rate limits
 
 The per-endpoint limits and their throttle keys are defined once in [auth-jwt-design § 5](../../../conventions/auth-jwt-design.md#rate-limiting), and each throttled endpoint restates its own on its `Rate limit:` line below. Unthrottled `/auth` routes fall to the 100-request-per-minute-per-IP default. Throttled endpoints return `X-RateLimit-Limit`, `X-RateLimit-Remaining` and, on `429`, `Retry-After`.
+
+### Client address, proxies and the login limits
+
+Every per-IP limit keys on `request.ip`. That is the socket peer unless the API is told which proxies to trust, so the deployment sets **`TRUST_PROXY`**: unset or `0` trusts no proxy and `X-Forwarded-For` is **ignored** (a client cannot choose its own address); a positive integer is the number of trusted proxy hops in front of the API (`1` for one load balancer, `2` for a CDN plus a balancer); a comma-separated list of proxy IPs or CIDR ranges trusts only those. `true` is refused at boot, because it trusts the whole header. IPv6 clients are counted on their `/64` prefix, so one subscriber cannot rotate through 2^64 addresses.
+
+`POST /auth/login` has three independent counters, all answering the same generic `429` with `Retry-After`, and all failing **closed** (`503`) if Redis cannot be read:
+
+1. per IP: 10 per 15 minutes (a guard, before the body is read);
+2. per account: 10 per 15 minutes, keyed on `sha256(lower(trim(email)))` so no address is stored in Redis, and applied whether or not the account exists (checked in the handler after body validation and before any password hashing);
+3. global: `AUTH_LOGIN_GLOBAL_PER_MINUTE` (default 600), a coarse flood ceiling across every IP and account.
+
+The per-account counter is **not** an account lockout (it expires with its window and is the same size as the IP budget), but a caller who knows an email can spend that account's budget for the window. That is the accepted cost of throttling credential stuffing spread across many IPs.
+
+Password hashing is bounded: at most `AUTH_HASH_CONCURRENCY` (default 2) argon2id operations run at once, up to `AUTH_HASH_QUEUE_LIMIT` (default 32) callers wait, and beyond that the answer is `503` with `Retry-After`. Peak hashing memory is `AUTH_HASH_CONCURRENCY` x 64 MiB.
+
+The routes that authenticate with the refresh cookie (`/auth/refresh`, `/auth/logout`) additionally refuse, with `403`, a request whose `Origin` header is present and not in `ALLOWED_ORIGINS`; an absent `Origin` is allowed (non-browser clients). All `/auth` responses carry `Cache-Control: no-store`.
 
 ### The four session routes are not data-wrapped
 
@@ -231,7 +247,20 @@ The refresh token is delivered exclusively as an HttpOnly cookie — it is never
 
 **Cookie path is `/api/v1/auth`, not `/api/v1/auth/refresh`.** Logout and change-password both need to identify the caller's session, and a cookie scoped to the refresh path alone is never sent to them — which is what made those two endpoints unimplementable. The path is still narrow enough that the cookie never accompanies a catalog, cart or checkout request, so the CSRF surface stays confined to the five `/auth` routes that read it.
 
-**Errors:** 401 invalid credentials, 403 account suspended/banned, 403 portal/role mismatch
+**Errors** (the `error` field is the upper-snake code, [ADR-0030](../../../decisions/0030-error-field-is-an-upper-snake-code.md)):
+
+| Status | `error` | `message` | When |
+|--------|---------|-----------|------|
+| 400 | `BAD_REQUEST` | `Validation failed` | Body fails validation, including an unknown `portal`. `errors[]` never echoes the submitted password. |
+| 401 | `UNAUTHORIZED` | `Invalid credentials` | Unknown email, wrong password, or an OAuth-only account (`password_hash IS NULL`). One body for all three, and the server always runs a full argon2id verification (against a throwaway hash when there is none), so neither the body nor the response time tells them apart. |
+| 403 | `ACCOUNT_SUSPENDED` | `Account suspended` | `status` is `SUSPENDED` or `BANNED`, and only after the password verified. |
+| 403 | `PORTAL_MISMATCH` | `This account cannot sign in from this portal.` | Password verified, account `ACTIVE`, but it does not hold the portal's role. |
+| 429 | `TOO_MANY_REQUESTS` | `Too many requests. Try again later.` | More than 10 attempts per IP in 15 minutes. `Retry-After` is set. |
+| 503 | `SERVICE_UNAVAILABLE` | `The service is temporarily unavailable.` | The rate-limit store (Redis) cannot be read. The throttle fails **closed**. |
+
+**Check order is fixed:** password (401), then account status (403), then portal role (403). A caller without the password therefore learns nothing about the account's status or roles.
+
+**Unverified accounts sign in.** `email_verified = false` does not block login: the session is issued with `emailVerified: false` and the `email_verified` claim `false`, which is what lets the client show the verification-pending prompt with its resend action ([US-B-00](../../requirements/user-stories/buyer.md#us-b-00--login-and-session-management)) and makes the JWT-guarded resend route reachable (see [Registration](#registration)). What an unverified account cannot do is enforced by `EmailVerifiedGuard` on the routes that need it, not at login.
 
 #### Sequence
 
@@ -300,7 +329,13 @@ Auth: PUBLIC (refresh token read from HttpOnly cookie)
 ```
 **Request body:** None. The refresh token is read automatically from the `refreshToken` HttpOnly cookie sent by the browser.  
 **Response 200** — `{ accessToken, user }` + new `refreshToken` HttpOnly cookie (replaces prior cookie). Old refresh token immediately invalidated.  
-**Errors:** 401 token expired/revoked/not found
+**Errors:** `401 UNAUTHORIZED` for a missing, malformed, unknown, expired or revoked token (message `Token expired` for an expired one, `Invalid refresh token` otherwise). Every 401 also clears the `refreshToken` cookie (`Max-Age=0`, same `Path=/api/v1/auth`) so a dead token is not sent again; a `5xx` (for example `503` while Redis is down) does **not** clear it, because it says nothing about the token. `403` for a foreign `Origin`. Rate limit: the default 100 requests per IP per minute. A user that is no longer `ACTIVE` cannot refresh: the family is revoked, `auth:revoke_before:{userId}` is bumped and the answer is `401`.
+
+**Transaction shape.** The seller KYC and suspension standing and the access token's `iat` are read **before** the transaction (a non-locking lookup of the token's owner comes first); the transaction then takes the per-user advisory lock, locks the presented row, checks it still belongs to that owner and that the account's roles still match what was read, and writes. It holds one pooled connection and calls nothing else, so a failure of the seller port or of Redis can neither strand a rotated session nor exhaust a small pool.
+
+**Concurrency.** The presented session row is read `FOR UPDATE` inside the rotation transaction, so two simultaneous requests carrying one token serialise: the first rotates, the second finds the row revoked and is treated as reuse (family revoked, `401`).
+
+**Reuse caveat.** A token revoked by `POST /auth/logout` is also a revoked row, so replaying it is reuse and revokes the family. That is the intended reading of [auth-jwt-design § 1.4](../../../conventions/auth-jwt-design.md#jwt-payload-structure) ("`revoked_at IS NOT NULL`").
 
 #### Sequence
 
@@ -362,44 +397,36 @@ Detection depends on the revoked row surviving. **No path deletes it**: rows are
 ```
 POST /auth/logout
 Tag: Auth
-Auth: JWT
+Auth: PUBLIC (authenticated by the refreshToken cookie)
+Rate limit: default (100 per IP per minute)
 ```
-**Request body:** None. The session to revoke is identified **server-side** from the `refreshToken` HttpOnly cookie, which reaches this route because the cookie path is `/api/v1/auth`. The client cannot read the cookie and therefore cannot send its value in a body — which is why the field is gone.
+**Request body:** None. The session to revoke is identified **server-side** from the `refreshToken` HttpOnly cookie, which reaches this route because the cookie path is `/api/v1/auth`.
 
-**Response 204** — soft-revokes the caller's own session.
+**The route does not require an access token.** The access token lives 15 minutes and the refresh token 7 days, so a user whose access token has just expired must still be able to sign out; requiring a valid `Authorization` header would answer `401` exactly when the user most needs the call to work. The refresh cookie is the credential: possessing it already allows rotation, so letting it revoke its own session grants nothing more. The cookie is never read from a body and the `Origin` check above applies.
 
-If the cookie is absent (already logged out, or the cookie expired) the response is still `204`: logout is idempotent, and there is nothing for the caller to correct.
+**Response 204** — soft-revokes the session that cookie names (`UPDATE ... WHERE token_hash = $1 AND revoked_at IS NULL`) and clears the cookie. Idempotent: no cookie, a malformed one, an unknown one and an already-revoked one are all `204`; there is nothing for the caller to correct and nothing about an unknown token is revealed.
+
+Logout does **not** write `auth:revoke_before`: signing out one device must not invalidate the access tokens of the user's other devices. The signed-out device's access token simply lapses within 15 minutes; `POST /auth/logout-all` is the call that revokes access tokens immediately.
 
 #### Sequence
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant G as JwtGuard
-    participant R as Redis
     participant A as NestJS API
     participant IS as IdentityService
     participant PG as Postgres
 
-    C->>G: POST /auth/logout (no body&#59; Bearer accessToken + refreshToken HttpOnly cookie)
-    G->>G: Verify JWT signature + expiry
-    alt token missing or invalid/expired
-        G-->>C: 401 Unauthorized
-    end
-    G->>R: GET auth:revoke_before:{sub}
-    alt iat < revokeTimestamp (token revoked)
-        G-->>C: 401 Unauthorized "Token revoked"
-        Note right of C: Angular interceptor retries via /auth/refresh — new token iat > revokeTimestamp, logout proceeds
-    end
-    G->>A: proceed with decoded JWT {sub, roles, ...}
-
-    A->>IS: logout(refreshToken from cookie, userId)
-    alt refreshToken cookie absent
+    C->>A: POST /auth/logout (no body&#59; refreshToken HttpOnly cookie, access token optional and ignored)
+    A->>A: Origin check (absent or in ALLOWED_ORIGINS, else 403)
+    A->>A: Rate limit check
+    A->>IS: logout(refreshToken from cookie)
+    alt refreshToken cookie absent or malformed
         Note over IS: nothing to revoke — logout is idempotent
         A-->>C: 204 No Content
     end
     IS->>IS: SHA-256(refreshToken) → token_hash
-    IS->>PG: UPDATE identity.refresh_session SET revoked_at=NOW() WHERE token_hash=$1 AND user_id=JWT.sub AND revoked_at IS NULL
+    IS->>PG: UPDATE identity.refresh_session SET revoked_at=NOW() WHERE token_hash=$1 AND revoked_at IS NULL
 
     IS-->>A: success
     A-->>C: 204 No Content + Set-Cookie: refreshToken=&#59; Max-Age=0&#59; Path=/api/v1/auth (clears the cookie)
@@ -416,6 +443,12 @@ Auth: JWT
 ```
 No request body. Soft-revokes **all** refresh sessions for the authenticated user, the caller's own included.  
 **Response 200** `{ "data": { "sessionsRevoked": number } }`
+
+The `refreshToken` cookie is cleared on the response, like `/auth/logout`. Rate limit: the default 100 per IP per minute.
+
+After the sessions are revoked the server writes `auth:revoke_before:{userId}` (retried 3 times; a final failure is counted on `aliceut_auth_revocation_bump_failures_total` and logged, and the `200` is still returned because the sessions are already revoked in Postgres), so the access tokens already issued — the caller's own included — stop passing `JwtAuthGuard`. A caller that signs in again in the same second receives a token stamped after the bump ([auth-jwt-design § 10.1](../../../conventions/auth-jwt-design.md#token-revocation)). A durable marker that survives a Redis outage is a recorded follow-up.
+
+`logout-all` and the rotation of a refresh token take the same per-user lock (`pg_advisory_xact_lock(hashtext(user_id))`), so a `logout-all` can never miss a session a concurrent refresh is inserting.
 
 #### Sequence
 
