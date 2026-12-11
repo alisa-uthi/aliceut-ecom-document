@@ -48,7 +48,7 @@
 | `iat` | `number` | Issued at (Unix seconds). |
 | `exp` | `number` | Access token TTL: **15 minutes** from issue. |
 
-**Signing:** `HS256` using `JWT_SECRET` env var (min 32 bytes, generated per environment). `JWT_ALGORITHM=HS256` is the V1 default; RS256 requires key rotation infrastructure deferred to V2.
+**Signing:** `HS256` using `JWT_SECRET` env var (min 32 bytes, generated per environment). Tokens carry `iss` (`JWT_ISSUER`, default `aliceut-ecom-api`) and `aud` (`JWT_AUDIENCE`, default `aliceut-ecom`); the guard requires both, tolerates 5 s of clock skew on `exp`, and rejects an `iat` more than 5 s in the future. `JWT_ALGORITHM=HS256` is the V1 default; RS256 requires key rotation infrastructure deferred to V2.
 
 ### 1.2 Refresh token (long-lived)
 
@@ -142,7 +142,7 @@ NestJS `@nestjs/throttler` with per-endpoint overrides.
 | Endpoint | Limit | Window |
 |----------|-------|--------|
 | `POST /auth/register` | 5 requests | 15 minutes per IP |
-| `POST /auth/login` | 10 requests | 15 minutes per IP |
+| `POST /auth/login` | 10 requests | 15 minutes per IP, **and** 10 per 15 minutes per account (`sha256(lower(trim(email)))`), **and** a global ceiling (`AUTH_LOGIN_GLOBAL_PER_MINUTE`, default 600) |
 | `POST /auth/forgot-password` | 3 requests | 1 hour per email (extracted from body) |
 | `POST /auth/resend-verification` | 3 requests | 1 hour per authenticated user |
 | `POST /auth/reset-password` | 5 requests | 1 hour per token |
@@ -151,12 +151,14 @@ NestJS `@nestjs/throttler` with per-endpoint overrides.
 
 Rate limit headers returned: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `Retry-After` (on 429).
 
+**Client address.** "Per IP" is `request.ip`. The API trusts no proxy by default (`X-Forwarded-For` is ignored); `TRUST_PROXY` (a hop count 1-10, or a list of proxy IPs/CIDRs, never `true`) states how many proxies sit in front. IPv6 is counted on the `/64`. If the counter store (Redis) cannot be read, the limiter fails closed (`503`).
+
 ---
 
 <a id="security-headers"></a>
 ## 6. Security headers
 
-Applied globally via `helmet()` in NestJS bootstrap:
+Applied globally via `helmet()` in NestJS bootstrap. Every `/auth` response additionally carries `Cache-Control: no-store`, because it carries a token or a `Set-Cookie`:
 
 | Header | Value |
 |--------|-------|
@@ -177,6 +179,7 @@ CORS: origin restricted to `BUYER_APP_URL`, `SELLER_APP_URL`, `ADMIN_APP_URL` en
 
 - Algorithm: **argon2id** (`@node-rs/argon2` or `argon2` npm package)
 - Parameters: `memoryCost: 65536` (64 MiB), `timeCost: 3`, `parallelism: 4`
+- Concurrency: at most `AUTH_HASH_CONCURRENCY` (default 2) hashes or verifications run at once, behind a bounded wait queue (`AUTH_HASH_QUEUE_LIMIT`, default 32); beyond it `503` with `Retry-After`. Peak hashing memory is `AUTH_HASH_CONCURRENCY` x 64 MiB, and the libuv pool is raised (`UV_THREADPOOL_SIZE=16`) so hashing cannot starve the process's other pool users.
 - Hash stored in `identity.user.password_hash`; raw password never logged or persisted
 - OAuth-only accounts: `password_hash` is `NULL`; login via local password returns 401 with message "Invalid Credentials."
 
@@ -228,13 +231,19 @@ await redis.set(
 );
 ```
 
-**JwtAuthGuard extended check** — runs after signature + expiry validation:
+**JwtAuthGuard extended check** — runs after signature, expiry, issuer and audience validation:
 ```typescript
 const revokeTs = await redis.get(`auth:revoke_before:${payload.sub}`);
-if (revokeTs && payload.iat < Number(revokeTs)) {
-  throw new UnauthorizedException('Token revoked');
+if (revokeTs && payload.iat <= Number(revokeTs)) {
+  throw new UnauthorizedException('Invalid or expired token.');
 }
 ```
+
+**Why `<=`, and how a legitimate token issued after a bump still passes.** `iat` and the revocation timestamp both have one-second resolution. With `iat < revokeTs` a token issued in the *same second* as the bump would pass: a thief who rotated a refresh token and received an access token in that second keeps a working token for up to 15 minutes. So the check is `<=`: a token minted at or before the bump is revoked.
+
+The cost is that a token legitimately issued in that same second would be rejected too, for example the re-login that follows a reuse detection, or a `/auth/refresh` that races a `logout-all`. The signer therefore stamps `iat = max(now, revokeTs + 1)` whenever the user has a bump key (it reads the key at issue time, before any database write). The stamp is at most one second ahead of the clock, inside the guard's 5 s future tolerance, and strictly greater than every timestamp the bump could have produced, so every token issued after the bump passes and every token issued before it is revoked. When the key has expired (960 s) or never existed, `iat` is the wall clock. Millisecond precision was rejected: a numeric-date claim is whole seconds by RFC 7519, and a private `iat_ms` claim would need a second comparison in every guard in every app.
+
+**Failure policy.** If Redis cannot be read the guard answers `503` (fail closed) rather than letting a possibly revoked token through, and the signer refuses to issue (`503`) rather than stamp an `iat` it cannot check. Every defect of a presented access token (bad signature, expired, wrong issuer or audience, revoked) is the same `401` with the message `Invalid or expired token.`; the reason is not the client's business. A corrupt value in the key is read as "revoke everything".
 
 **On next `/auth/refresh`** — server re-reads `seller_kyc_status` and `seller_suspension_status` from DB and embeds fresh values in the new access token. New token's `iat > revokeTimestamp`, so it passes the check.
 
@@ -247,6 +256,11 @@ if (revokeTs && payload.iat < Number(revokeTs)) {
 | KYC approved | Yes | Token refresh embeds `APPROVED` claim immediately |
 | KYC rejected | Yes | Blocks seller routes immediately |
 | Admin force-logout user | Yes | Paired with soft-revoking every refresh session for the user |
+| `POST /auth/logout-all` | Yes | After every session of the caller is soft-revoked; access tokens already issued, the caller's own included, stop passing at once |
+| Refresh-token reuse (§1.4) | Yes | After the family is soft-revoked |
+| `POST /auth/logout` | **No** | One device signing out must not invalidate the access tokens of the user's other devices; its own access token lapses within 15 minutes |
+
+**Write reliability.** The bump follows the Postgres revocation, which is the source of truth. It is retried 3 times with a short backoff; if every attempt fails the response already decided is still returned, the failure is counted on `aliceut_auth_revocation_bump_failures_total` and logged by user id (no tokens), and the access tokens in flight live out their remaining lifetime (at most 15 minutes). A durable marker, a table row the guard falls back to when Redis loses the key or the write failed, is a recorded follow-up; until then a Redis outage during a bump is a bounded gap, not a silent one.
 
 ### 10.3 Performance
 
