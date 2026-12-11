@@ -428,11 +428,22 @@ MinIO (`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`) stores binary o
 
 ### Rules
 
-- **Never store MinIO object URLs in Postgres directly.** Store the object key (e.g. `product-images/products/{productId}/{uuid}.jpg`). Generate presigned URLs at read time.
-- **Presigned URL TTL:** 
-  - Product images — 1 hour (long, public bucket, CDN-cacheable). 
-  - KYC documents — 15 minutes (short, private, one-time download). 
-  - User assets — profile responses 1 hour. The ET-01 email logo is presigned by the notification consumer at send time with a 7-day TTL (`LOGO_URL_TTL_SECONDS`, 604800 = the SigV4 ceiling), because an email is opened days later ([ADR-0023](../decisions/0023-event-logos-carry-an-object-key-the-consumer-presigns.md)). Presigned URLs are signed for `MINIO_PUBLIC_ENDPOINT`, not `minio:9000`.
+- **Never store MinIO object URLs in Postgres directly.** Store the object key WITHOUT the bucket name (e.g. `products/{productId}/{uuid}.jpg` in `product-images`, `logos/{userId}/{uuid}.{ext}` in `user-assets`, `kyc/{sellerId}/{uuid}.{ext}` in `kyc-documents`); the bucket is a property of the column's role. Key helpers, TTL constants and the `ObjectStorage` port live in `libs/contracts`; the adapter is `libs/integrations/minio`. Generate presigned URLs at read time.
+- **Presigned URL TTL** (default and cap per bucket; the adapter clamps):
+  - Product images: 1 hour (3600). Public bucket, CDN-cacheable.
+  - KYC documents: 15 minutes (900). Private, one-time download.
+  - User assets: 1 hour (3600) for profile responses. The ET-01 email logo is presigned by the notification consumer at send time through the separate `presignLogoForEmail` method (only for a `logos/` key in `user-assets`) with `LOGO_URL_TTL_SECONDS` (default and ceiling 604800, the SigV4 maximum), because an email is opened days later ([ADR-0023](../decisions/0023-event-logos-carry-an-object-key-the-consumer-presigns.md)). No other path may exceed its bucket cap.
+  - Presigned URLs are signed for `MINIO_PUBLIC_ENDPOINT` (no default in the key helper; http/https origin only, https and required in production), not `minio:9000`. `MINIO_REGION` (default `us-east-1`) pins the signing region so signing needs no network call.
+- **Key shape and allowlists** (enforced by the key helpers and again by the adapter on every put/get/delete/stat/presign; every id segment must be a UUID):
+
+  | Bucket | Key | Extensions | Max size |
+  |--------|-----|-----------|----------|
+  | `product-images` | `products/{productId}/{uuid}.{ext}` | jpg, jpeg, png, webp | 5 MB |
+  | `kyc-documents` | `kyc/{sellerId}/{uuid}.{ext}` | pdf, jpg, jpeg, png | 10 MB |
+  | `user-assets` | `logos/{userId}/{uuid}.{ext}` | png, jpg, jpeg, webp | 5 MB |
+
+  No svg or html. The content type must match the extension; images are stored `Content-Disposition: inline`, KYC documents `attachment`.
+- **Access:** `product-images` allows anonymous `s3:GetObject` only (no anonymous list); `kyc-documents` and `user-assets` are private, asserted by `minio-init`. The application account has a custom policy (`docker/minio/app-policy.json`): Get/Put/DeleteObject on the three buckets' objects, no bucket or policy actions.
 - **Virus scan on upload:** all KYC documents must pass a ClamAV scan before being made accessible. Block the upload API response until the scan completes (synchronous in V1).
 - **Filename policy:** generate a UUIDv7 filename server-side. Never trust the client-supplied filename — it is stored only in a metadata column alongside the object key.
 
