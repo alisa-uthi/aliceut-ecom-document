@@ -369,7 +369,7 @@ Primary key: `(base_currency_code, quote_currency_code)`. This table is display-
 
 The table holds **exactly one row per currency pair and keeps no history**. Refresh is an upsert in place — `INSERT … ON CONFLICT (base_currency_code, quote_currency_code) DO UPDATE SET rate, as_of, provider, updated_at` — so the table is fixed-size and has nothing to prune. There is no insert-per-poll and no `fetched_at` column.
 
-Staleness is a read-time concern, not a stored state: when `now() - as_of` exceeds the configured `FX_STALE_AFTER_HOURS` window (a whole number of hours, default `24`) the API still returns the cached rate, marked as stale, and the UI presents it as an indicative rate. Historical order amounts never read this table — every converted amount a buyer has already been shown is snapshotted on `orders.fulfillment` and `orders.fulfillment_item` at capture (FR-P-03).
+Staleness is a read-time concern, not a stored state: when `now() - as_of` exceeds the configured `FX_STALE_AFTER_HOURS` window (a whole number of hours, default `36`, [ADR-0039](../../decisions/0039-fx-stale-threshold-is-36-hours.md)) the API still returns the cached rate, marked as stale, and the UI presents it as an indicative rate. Historical order amounts never read this table — every converted amount a buyer has already been shown is snapshotted on `orders.fulfillment` and `orders.fulfillment_item` at capture (FR-P-03).
 
 <a id="schema-inventory"></a>
 ### `inventory`

@@ -332,7 +332,7 @@ sequenceDiagram
     alt display currency != offer's native currency
         CatalogService->>Postgres: SELECT base_currency_code, quote_currency_code, rate, as_of<br/>FROM pricing.fx_rate<br/>WHERE (base_currency_code, quote_currency_code) IN (:pairs)
         Postgres-->>CatalogService: FX rate rows (one row per pair — the table keeps no history)
-        Note over CatalogService: Row found: displayAmount = amount x rate (decimal.js, rounded once with the display currency's minor_unit_scale)#59; fxAsOf = as_of#59; fxStale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 24). No row: displayAmount = null, fxRate = null, fxAsOf = null, fxStale = null.
+        Note over CatalogService: Row found: displayAmount = amount x rate (decimal.js, rounded once with the display currency's minor_unit_scale)#59; fxAsOf = as_of#59; fxStale = now() - as_of > FX_STALE_AFTER_HOURS (env, default 36). No row: displayAmount = null, fxRate = null, fxAsOf = null, fxStale = null.
     else display currency == offer's native currency
         Note over CatalogService: displayAmount = amount, displayCurrency = currency, fxRate = null, fxAsOf = null, fxStale = false (no FX fetch needed)
     end

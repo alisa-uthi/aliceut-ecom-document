@@ -129,7 +129,7 @@ The running system is built from four repositories, conventionally cloned under 
 | Repo | Contents |
 |------|----------|
 | `aliceut-ecom-document` | This repo — requirements, technical design, UI design, conventions, guidelines |
-| `aliceut-ecom-backend` | NestJS Nx monorepo — `apps/api`, `apps/workers`, `libs/<module>/`, plus the local `docker-compose.yml` |
+| `aliceut-ecom-backend` | NestJS Nx monorepo — one app per domain (`apps/api`, `apps/outbox-relay`, `apps/pricing`, `apps/search`, more as built) and `libs/shared`, `libs/platform`, `libs/integrations`, `libs/contracts`, plus the local `docker-compose.yml` |
 | `aliceut-ecom-frontend` | Angular Nx monorepo — `apps/buyer-app`, `apps/seller-app`, `apps/admin-app`, plus the portal nginx compose |
 | `aliceut-ecom-utility-pipeline` | dev / sit / uat compose, env config, deploy and CI utility workflows |
 
