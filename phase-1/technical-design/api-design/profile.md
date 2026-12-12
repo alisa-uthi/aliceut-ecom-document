@@ -132,7 +132,7 @@ Auth: JWT
 - The display currency is resolved at checkout submission time and snapshotted as `orders.fulfillment.buyer_display_currency`, alongside the already-converted `buyer_currency_total` (FR-P-03). Subsequent profile changes do not alter historical order display, and no reader re-derives a historical amount from this setting or from a live rate.
 
 **Response 200** — the updated profile wrapped in `data`, in the same shape as [`GET /profile/me`](#get-own-profile) including `businessLogoUrl`  
-**Errors:** 400 validation (`fullName` outside 2–80 chars, `preferredCurrency` not a seller-priceable ISO 4217 code), 422 business field supplied on a non-B2B account
+**Errors:** 400 validation (`fullName` outside 2–80 chars, `preferredCurrency` not a seller-priceable ISO 4217 code, any property not listed above, `email` included), 422 a **non-null** `businessName` supplied on a non-B2B account. `businessName: null` on a non-B2B account is a no-op (a B2C account already reads `null`, and a client may echo a `GET` body back).
 
 #### Sequence
 
@@ -177,10 +177,16 @@ Auth: JWT
 ```json
 { "data": { "businessLogoUrl": "https://minio.../presigned-url" } }
 ```
-**Errors:** 400 invalid file type or size, 422 non-B2B account
+**Errors:** 400 invalid file (missing, wrong field name, more than one file, type not JPEG/PNG/WebP, bytes that are not that type, unreadable image, over 2 MB), 422 non-B2B account, 429 more than 10 uploads per user per hour, 503 object storage unavailable
 
 **Notes:**
-- Server generates a UUID filename; client-supplied filename is ignored.
+- Server generates a UUIDv7 filename; client-supplied filename is ignored.
+- Resource limits: at most 16 megapixels (4096 x 4096) are decoded and one decode runs for at most 10 seconds; a file that exceeds the pixel cap is a 400, a decode that fails for a reason that is not the file (timeout, native library unavailable) is a 503 and does not spend the user's upload budget. At most 2 images are processed at once per api process (8 may wait; beyond that 503 + `Retry-After`).
+- The previous object is deleted only when its stored key lies under `logos/{userId}/`. If the key swap fails in a way that does not prove it rolled back (connection lost), the new object is left in place rather than deleted.
+- **The type is decided from the file's magic bytes**, not the client `Content-Type` or file name; a declared `Content-Type` that disagrees with the bytes is a 400 (no silent re-labelling). SVG, HTML and GIF are refused.
+- The stored object is a **re-encoded copy** (EXIF and any appended payload are dropped), in the format the bytes proved to be. The key extension follows that format (`jpg` for JPEG).
+- The 2 MB cap is enforced while the body streams (an oversize upload is cut off, never buffered whole) and answers 400, as above, not 413.
+- The previous object is deleted after the key swap commits (best effort); the swap runs under the per-user advisory lock.
 - Dimensions are read server-side before storage. An image larger than 800 × 800 px is **resized down** to fit that box, preserving aspect ratio, and the resized image is what gets stored (US-B-15). Oversized dimensions are not a validation failure — only an unsupported MIME type or a file above 2 MB is.
 - File stored in the private `user-assets` bucket under key `logos/{userId}/{uuid}.{ext}`.
 - After upload, `identity.user.business_logo_storage_key` is updated in the same request.
@@ -326,8 +332,8 @@ PATCH /profile/addresses/:addressId
 Tag: Profile
 Auth: BUYER
 ```
-**Request body** (all optional) — subset of address fields  
-**Errors:** 404 not found, 403 not owner
+**Request body** (all optional, at least one) — subset of address fields; `isDefault` is not writable here  
+**Errors:** 400 validation or empty body, 404 not found **or not owned** (an id that belongs to another account is indistinguishable from an absent one, so the route never confirms that it exists; no 403)
 
 #### Sequence
 
@@ -346,12 +352,9 @@ sequenceDiagram
         A-->>C: 400 Bad Request {errors[]}
     end
 
-    A->>PG: SELECT identity.address WHERE id = addressId
-    alt address not found
+    A->>PG: SELECT identity.address WHERE id = addressId AND user_id = JWT.sub
+    alt not found or not owned
         A-->>C: 404 Not Found
-    end
-    alt address.user_id != JWT.sub
-        A-->>C: 403 Forbidden
     end
 
     A->>PG: UPDATE identity.address SET ...changed_fields WHERE id = addressId
@@ -372,7 +375,7 @@ Auth: BUYER
 **Default guard:** the current default address cannot be deleted while another saved address exists — the buyer must promote a different address first (US-B-14). The attempt returns `409` with message "Set another address as default before deleting this one." Deleting the **only** address is allowed; the account is then left with no default, and the next address created becomes the default again.
 
 **Response 204**  
-**Errors:** 403 not owner, 404 not found, 409 row is the default and other addresses exist
+**Errors:** 404 not found or not owned (no 403), 409 row is the default and other addresses exist
 
 #### Sequence
 
@@ -386,12 +389,9 @@ sequenceDiagram
     C->>G: DELETE /profile/addresses/:addressId (Bearer accessToken)
     G->>A: guard passed (JWT + BUYER) — proceed with decoded JWT {sub, roles, ...}
 
-    A->>PG: SELECT identity.address WHERE id = addressId
-    alt address not found
+    A->>PG: SELECT identity.address WHERE id = addressId AND user_id = JWT.sub
+    alt not found or not owned
         A-->>C: 404 Not Found
-    end
-    alt address.user_id != JWT.sub
-        A-->>C: 403 Forbidden
     end
 
     alt address.is_default = true
@@ -416,7 +416,8 @@ PATCH /profile/addresses/:addressId/default
 Tag: Profile
 Auth: BUYER
 ```
-**Response 200** — updated address with `isDefault: true`
+**Response 200** — updated address with `isDefault: true`  
+**Errors:** 404 not found or not owned (no 403)
 
 #### Sequence
 
@@ -430,12 +431,9 @@ sequenceDiagram
     C->>G: PATCH /profile/addresses/:addressId/default (Bearer accessToken)
     G->>A: guard passed (JWT + BUYER) — proceed with decoded JWT {sub, roles, ...}
 
-    A->>PG: SELECT identity.address WHERE id = addressId
-    alt address not found
+    A->>PG: SELECT identity.address WHERE id = addressId AND user_id = JWT.sub
+    alt not found or not owned
         A-->>C: 404 Not Found
-    end
-    alt address.user_id != JWT.sub
-        A-->>C: 403 Forbidden
     end
 
     A->>PG: BEGIN TRANSACTION
