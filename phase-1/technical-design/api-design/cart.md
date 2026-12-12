@@ -72,8 +72,8 @@ Auth: BUYER
       "offerId": "uuid",
       "productTitle": "string",
       "variantLabel": "string | null",
-      "sellerId": "uuid",
-      "sellerName": "string",
+      "sellerId": "uuid | null",
+      "sellerName": "string | null",
       "quantity": 2,
       "effectivePrice": {
         "amount": "99.99",
@@ -118,7 +118,10 @@ Effective price is resolved live on GET (not cached from add-to-cart time).
 - `itemSubtotal` — the sum of every group's `displaySubtotal`, in the buyer's display currency, since that is the only currency all groups share. `fxAsOf` is the oldest non-null rate timestamp among all constituent groups (the most stale rate governs the whole total); `fxStale` is `true` when any constituent rate is stale. `complete` is `false` when any group's conversion was unavailable (`displaySubtotal: null` on one group), in which case `displayAmount` covers only the convertible groups and the UI must say so rather than present it as the cart total.
 - `shippingTotal` / `taxTotal` — the shipping and tax figures US-B-06:146 requires the cart to show. Both are **structural zeroes in V1**: always `"0.00"`, seeded from platform configuration. Real shipping is out of V1 scope (BRD §3.2) and Phase 1 defines no tax engine, no tax-rate table and no jurisdiction model, so there is nothing to compute from. They are returned rather than omitted so that a later phase changes the value written here, not the shape of this response and of every client bound to it. Neither field carries a `complete` flag — a constant needs no conversion.
 - `grandTotal` — `itemSubtotal + shippingTotal + taxTotal`, summed on the server in `decimal.js`. While the two addends are `"0.00"` it equals `itemSubtotal`, and it inherits `itemSubtotal`'s `fxAsOf`, `fxStale`, and `complete` values for the same reason. It exists as its own field because the client must never add the three itself (FR-P-04a).
+- `stale` / `unavailableReason` — the server's verdict on whether the line can be bought, so no client re-derives it from `offerStatus`. `stale` is `true`, with `unavailableReason` one of `OFFER_INACTIVE`, `OFFER_REMOVED` (also an offer whose product is `REMOVED`, or one the catalog no longer knows), `OFFER_FLAGGED`, `SELLER_INELIGIBLE` (seller not KYC `APPROVED` and `ACTIVE`) or `NO_PRICE` (no live `LIST` row), when the offer is not `ACTIVE`, the seller is not eligible or there is no live price. A stale line is **kept** in `items` (never silently dropped, US-B-07) and can be removed with `DELETE /cart/items/:id`, but it is left out of `groups`, `itemSubtotal` and `grandTotal`, because checkout skips it. For `NO_PRICE` `effectivePrice` and `lineTotal` are `null`; `sellerName` is `null` for `SELLER_INELIGIBLE`; an offer the catalog does not know reads `offerStatus: "REMOVED"`, `sellerId: null`, `productTitle: ""`. A line whose `availableQty` is `0` is **not** stale: it keeps its price and totals and the UI shows it as out of stock.
 - `offerStatus` carries the full `offer_status` domain (`ACTIVE`, `INACTIVE`, `REMOVED`, `FLAGGED`); `DRAFT` does not exist — a listing goes live on submit. Any value other than `ACTIVE` marks the line stale: it is labelled "Unavailable", the checkout CTA is disabled while it remains (US-B-06), and checkout excludes it as a skipped item.
+- **Rounding.** A `lineTotal` is rounded once at the offer currency's scale, and its `displayAmount` is converted **once from the exact unit price × quantity** and rounded once at the display currency's scale (ADR-0008), not from the rounded unit `displayAmount`, so `effectivePrice.displayAmount × quantity` may differ from `lineTotal.displayAmount` by a minor unit. A group `subtotal` / `displaySubtotal` is the sum of its rounded line totals, and `itemSubtotal` the sum of the rounded group `displaySubtotal` values, so the figures shown add up. A group's `fxAsOf` is the oldest of its lines'.
+- **Error codes.** `404 OFFER_NOT_FOUND` (add), `404 CART_ITEM_NOT_FOUND` (patch, delete), `422 INSUFFICIENT_STOCK` (`message: "Only N available."`, N is the live `available_qty`), `422 CART_LIMIT_REACHED`. The `error` field is the upper-snake code ([ADR-0030](../../../decisions/0030-error-field-is-an-upper-snake-code.md)). These cart codes are distinct from checkout's `409 INSUFFICIENT_INVENTORY`, which is a reservation failure.
 
 **There is no checkout-preview endpoint.** This response *is* the checkout preview: it carries fully resolved, server-computed totals in the buyer's display currency, so a second endpoint recomputing the same figures would only add a second chance for the two to disagree. The buyer sees these numbers before committing (US-B-09:190), and `POST /orders` re-resolves prices at capture and rejects the submission if any of them moved beyond tolerance — see [orders.md § Price revalidation](orders.md#price-revalidation).
 
@@ -167,6 +170,10 @@ Auth: BUYER
 { "offerId": "uuid", "quantity": 1 }
 ```
 `quantity` is the amount **added**. For an offer already in the cart the stored quantity is incremented, not replaced (FR-B-06 add semantics) — a second "Add to cart" never silently discards the first. `PATCH /cart/items/:id` is the endpoint that *sets* an absolute quantity. The resulting total is validated against live `available_qty`, so an increment that would exceed stock is a `422` and the stored quantity is left unchanged.
+
+`quantity` is an integer from 1 to 100 000 (a sanity bound; live stock is the real cap). `offerId` must be a UUID; unknown properties (`userId`, `price`, `currency`, ...) are a `400`, and the cart owner is always the token `sub`. The offer must be `ACTIVE`, have a live `LIST` price and belong to an eligible seller (KYC `APPROVED`, not suspended), otherwise `404`; the same rules apply at merge (`OFFER_UNAVAILABLE`). The stock check, the 50-offer check and the upsert run under a per-buyer lock, so parallel adds by one buyer neither lose an increment nor overshoot the stock they each read, nor the 50-offer limit. The stock check is a **snapshot** of `available_qty` at that moment: the cart reserves nothing, so stock can still fall afterwards (another buyer's order, a seller edit). Checkout stays the authority and rechecks and reserves stock in its own transaction ([orders.md](orders.md)).
+
+**Concurrency and load shedding.** Every mutation of one buyer's cart (add, update, delete, clear, merge) runs under one per-buyer lock. The wait for it is bounded (`CART_LOCK_TIMEOUT_MS`, default 2000) and so is the number of one buyer's mutations in flight on an API process (`CART_USER_MAX_INFLIGHT`, default 3). Past either limit the request is `503 SERVICE_UNAVAILABLE` with a `Retry-After: 1` header and nothing was changed, so the client may retry.
 
 **Response 201** — updated cart (`data`-wrapped, same shape as `GET /cart`)  
 **Errors:** 400 invalid quantity, 404 offer not found/inactive, 422 quantity exceeds available stock or 422 cart item limit reached (max 50 distinct offers per cart)
@@ -243,7 +250,7 @@ Auth: BUYER
 
 **Response 200** — the **whole updated cart** (`data`-wrapped, same shape as `GET /cart`), because changing a quantity changes the line total, its group subtotal and the grand total. Returning only the item would force the client either to refetch or to recompute money locally, and client-side money arithmetic is prohibited (FR-P-04a). `POST /cart/items` and `POST /cart/merge` return the same shape.
 
-**Errors:** 400, 404, 422
+**Errors:** 400, 404 (`CART_ITEM_NOT_FOUND`: no such item, a malformed id, or an item of another buyer's cart, never `403`), 422 (`INSUFFICIENT_STOCK`; the stored quantity is unchanged). `quantity` is an integer from 1 to 100 000, and unknown properties are a `400`. Stock is checked only when the quantity is **raised**: the request is refused with `INSUFFICIENT_STOCK` when `quantity > available_qty` **and** `quantity` is greater than the quantity stored now. Keeping or lowering a quantity is always allowed, even when stock has since fallen below it (including to `0`), so a buyer can always bring a line down to what is available. The offer's status is not checked, so the quantity of a stale line can be lowered too.
 
 #### Sequence
 
@@ -269,7 +276,7 @@ sequenceDiagram
     end
     P-->>S: cart_item row (offer_id)
     S->>P: SELECT inventory.stock WHERE offer_id = :offer_id
-    alt quantity > available_qty
+    alt quantity > available_qty AND quantity > stored quantity
         P-->>S: insufficient stock
         S-->>A: InsufficientStockException
         A-->>C: 422 Quantity exceeds available stock
@@ -293,7 +300,7 @@ DELETE /cart/items/:cartItemId
 Tag: Cart
 Auth: BUYER
 ```
-**Response 204**
+**Response 204**. A second delete of the same id, an unknown or malformed id, and another buyer's item are all `404 CART_ITEM_NOT_FOUND`: the delete is not idempotent by design, so a stale client learns the line is gone. (`DELETE /cart` is the idempotent one.)
 
 #### Sequence
 
@@ -385,6 +392,10 @@ Auth: BUYER
 ```
 Merges guest cart items into the authenticated cart. Quantities are **summed** per offer and capped at live stock.
 
+**Request validation.** `guestItems` is required and holds at most 50 entries (the cart limit); an empty list is a valid no-op that returns the cart. Each entry needs a UUID `offerId` and an integer `quantity` from 1 to 100 000; unknown properties are a `400`. The same `offerId` more than once in one body is one line whose quantities are summed.
+
+**Replay is not idempotent.** The contract is "summed", so the same body sent twice sums twice (still capped at live stock, so a replay can never exceed `available_qty`, but it can grow a line below the cap). The endpoint takes no idempotency key and stores nothing about earlier merges. The client calls it once per login and **clears its guest cart as soon as it gets the `200`**; a retry after a lost response should re-read `GET /cart` first. All of a merge's writes, the 50-offer count and the live reads of the quantities happen in one transaction under the same per-buyer lock as add, update, delete and clear, so a merge racing any of them yields the sequential result, never a partial one.
+
 **Response 200**
 ```json
 {
@@ -404,10 +415,10 @@ Merges guest cart items into the authenticated cart. Quantities are **summed** p
 #### Sequence
 
 **Conflict resolution rule (quantities summed, capped at live stock — US-B-07:165):**
-- Guest item whose `offerId` already exists in the server cart: `appliedQty = MIN(serverQty + guestQty, available_qty)`. The server quantity is never lowered by a merge, so a cap can only hold the total at or above what was already there.
+- Guest item whose `offerId` already exists in the server cart: `appliedQty = MIN(serverQty + guestQty, available_qty)`. The server quantity is never lowered by a merge: when stock has since fallen below `serverQty` the line keeps `serverQty` (the formula's `MIN` is floored at `serverQty`), the item is reported in `cappedItems` with `requestedQty = serverQty + guestQty` and `appliedQty = serverQty`, and it is not written.
 - Guest item whose `offerId` is absent from the server cart: `appliedQty = MIN(guestQty, available_qty)`.
 - Offer status and `available_qty` are checked **live at merge time**, not as of when the guest added the item.
-- A non-`ACTIVE` offer is skipped with reason `OFFER_UNAVAILABLE`; `available_qty = 0` is skipped with `OUT_OF_STOCK`; a new offer that would exceed the 50-distinct-offer limit is skipped with `CART_LIMIT_REACHED`. Every skip is reported, none is silent.
+- A non-`ACTIVE` offer, an offer whose seller is not eligible, an offer with no live price and an unknown offer id are skipped with reason `OFFER_UNAVAILABLE` (`productTitle` is `null` for an unknown id); `available_qty = 0` is skipped with `OUT_OF_STOCK`; a new offer that would exceed the 50-distinct-offer limit is skipped with `CART_LIMIT_REACHED`. Every skip is reported, none is silent. `addedCount` counts only guest offers that were **not** in the cart and now are; a quantity added to an existing line is not counted (it is visible in the returned cart).
 
 ```mermaid
 sequenceDiagram
