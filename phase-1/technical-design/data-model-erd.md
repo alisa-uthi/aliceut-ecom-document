@@ -219,7 +219,7 @@ Storing only `token_hash` is a **PostgreSQL storage rule**, and it applies equal
 | `token_hash` | `TEXT` | Required SHA-256 of the raw token |
 | `portal` | `TEXT` | Required, no default; the portal that issued the token. A token is valid only on the portal it was issued from — a reset link mailed to a seller cannot be redeemed on the buyer portal. Redeem compares this column against the requesting portal and, on mismatch, returns the **same generic failure as an unknown or expired token**, never a portal-specific message, so the response never reveals that the token exists or which portal it belongs to. Vocabulary `portal_type` ([§4](#allowed-values)). |
 | `expires_at` | `TIMESTAMPTZ` | Required; TTL 60 minutes from creation |
-| `used_at` | `TIMESTAMPTZ` | Nullable; set on successful use; used tokens are rejected |
+| `used_at` | `TIMESTAMPTZ` | Nullable; **unused as built**: a token is single-use because redeeming it deletes the row (`DELETE ... RETURNING`). A non-null value would still be rejected |
 | `created_at` | `TIMESTAMPTZ` | Required |
 
 <a id="schema-catalog"></a>

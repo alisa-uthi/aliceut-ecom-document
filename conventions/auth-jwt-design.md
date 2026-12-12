@@ -204,7 +204,8 @@ CORS: origin restricted to `BUYER_APP_URL`, `SELLER_APP_URL`, `ADMIN_APP_URL` en
 - Token: `crypto.randomBytes(32).toString('hex')`
 - Storage: table `identity.password_reset_token (user_id, token_hash, expires_at, used_at)`
 - TTL: **60 minutes**, single-use
-- On use: set `used_at = NOW()`, then update `user.password_hash`, soft-revoke every refresh session for the user (§1.2)
+- On use: consume the token with `DELETE ... RETURNING` (`used_at` stays unused), update `user.password_hash`, delete the user's other reset tokens, soft-revoke every refresh session for the user (§1.2) and bump `auth:revoke_before`, in one transaction under the per-user lock (the bump follows the commit)
+- One active token per user and portal; a token is valid only at the portal that minted it, and a wrong-portal use is the same generic 400 as an unknown token
 - Token inclusion in email: `${BASE_URL}/reset-password?token=<raw_token>`
 
 ---
