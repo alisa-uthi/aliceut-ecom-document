@@ -157,6 +157,14 @@ Registration **opens a session** — US-B-01 requires the account to be created 
 
 **Errors:** 400 validation, 409 Conflict "Email already registered"
 
+**Field rules** (US-B-01). `password`: 8 to 128 characters with at least one letter and one number (the 128 cap bounds the argon2 input). `email`: trimmed, at most 254 characters, stored lower-case. `fullName`: trimmed, 1 to 100 characters, no control characters. `accountType`: `B2C` or `B2B`. Unknown properties are a 400 (the global pipe whitelists), so a `roles` field cannot be smuggled in. `preferred_currency` is left `NULL` ("Auto", [ADR-0011](../../../decisions/0011-null-preferred-currency-resolves-from-accept-language.md)): registration takes no currency or locale, and the display currency resolves from `Accept-Language` at read time.
+
+**Unverified accounts are replaceable (pre-hijack defence).** The spec said a taken email is always a 409. That lets an attacker register a victim's address first with a password the attacker chose, wait for the victim to verify or sign in with Google, and keep the password. So a registration for an address whose account is **unverified, active, buyer-only, password-holding and not OAuth-linked** *replaces* it in one transaction (under a per-email then per-user advisory lock): new password hash, name and account type; the old verification token and any password-reset tokens deleted; every old session revoked; `auth:revoke_before` bumped so the first registrant's access token dies; a new token, session and `auth.email_verification_requested` event written. The account id is kept. A **verified**, OAuth-linked, suspended, seller or dual-role account still answers `409 "Email already registered"`, as does the loser of a race (the unique index on `LOWER(email)` decides).
+
+**Account enumeration, timing and limits.** The 409 is the spec'd behaviour and an accepted enumeration surface. It is bounded by 5 per IP per 15 minutes, **3 per address per hour** (`rl:auth-register:email:{sha256(lower(email))}`, so an attacker cannot churn one victim's address) and a coarse global ceiling (`AUTH_REGISTER_GLOBAL_PER_MINUTE`, default 120). The password is hashed **before** the lookup, so the 409 path costs the same argon2 time as a success. Registration hashing has its own lane (`AUTH_REGISTER_HASH_CONCURRENCY`, default 1, queue `AUTH_REGISTER_HASH_QUEUE_LIMIT`, default 8; beyond it `503` with `Retry-After`), so a register flood cannot starve login verification.
+
+**Residual risk (documented, not closed).** The verification email text is identical whether the account is new or replaced, so a victim who receives a link for an address they never registered cannot tell it from a normal one. A copy-neutral email ("someone used this address; if it was not you, ignore this") is a notification-consumer follow-up. `verify-email` deliberately does **not** revoke the account's other sessions (that would log out legitimate users); the replace path above is what removes a squatter's access.
+
 #### Sequence
 
 ```mermaid
@@ -494,7 +502,9 @@ Auth: PUBLIC
 { "token": "string (single-use, 24h TTL)" }
 ```
 **Response 200** `{ "data": { "message": "Email verified" } }`  
-**Errors:** 400 invalid/expired token, 409 already verified
+**Errors:** 400 invalid/expired token, 409 already verified, 429 rate limited
+
+Rate limit: 20 per IP per 15 minutes (the spec named none; the token is 256 bits, so this only bounds a flood of garbage tokens). **Stale claim.** The access token the client already holds still says `email_verified: false` after a successful verification (claims are fixed at issue). The client calls `POST /auth/refresh` (or signs in again) to pick up `true`; until then `EmailVerifiedGuard` still refuses `POST /orders`. A token that is not 64 lower-case hex characters is the same 400 as an unknown one, with no database read. The owner is read, the **per-user advisory lock is taken first** (the same order as resend and the OAuth takeover, so the three cannot deadlock), then the token row is consumed with a single `DELETE ... WHERE token_hash = $1 AND expires_at > now() RETURNING user_id`, so of two concurrent presentations exactly one succeeds. The 409 is reachable only when the account was verified by another route while its token row still existed (for example the OAuth takeover below deletes the row, so it is a 400 there).
 
 #### Sequence
 
@@ -548,6 +558,8 @@ Rate limit: 3 per hour per authenticated user
 ```
 **Response 202** `{ "data": { "message": "Verification email queued" } }`  
 **Errors:** 409 already verified, 429 rate limited
+
+The 3 per hour per user budget is counted **before** anything is read, so a 409 spends budget too (a verified account cannot probe for free). A per-IP ceiling of 20 per hour sits in front of it, and a **per-address limit of 1 per 5 minutes** (`rl:auth-resend:email:{sha256(lower(email))}`) stops mail to one victim being multiplied across the accounts that name it. A resend that runs after a verification committed finds the account verified and answers 409 without writing or queueing anything. The user row is locked (`FOR UPDATE`) and the event's email, full name and portal are built from the locked row, never from the caller. A suspended account is a 401, and an account holding neither `BUYER` nor `SELLER` (an admin) is a 403: it has no verification email.
 
 The buyer and seller portals both call this route, and it takes no body. The event's `portal` is derived from the account, not the caller ([ADR-0015](../../../decisions/0015-seller-register-sends-verification-email.md)): `BUYER` if `identity.user.roles` contains `BUYER`, otherwise `SELLER`. An account holding both gets the buyer link. Either link verifies the same account.
 
@@ -870,6 +882,14 @@ sequenceDiagram
 OAuth is available on the buyer portal only. The seller and admin portals are email/password exclusively ([diagram 06](../../diagrams/06-auth-portals.md), [auth-jwt-design § 2–3](../../../conventions/auth-jwt-design.md#seller-portal-auth-constraints)).
 
 <a id="oauth-code-exchange"></a>
+#### Code binding (PKCE-style), added
+
+A one-time code in a URL is still a bearer credential for a minute: it reaches history, logs and the next request's `Referer`. So the SPA binds it. Before redirecting the browser it creates a random `code_verifier` (43 to 128 characters of `A-Za-z0-9-._~`), keeps it in memory, and sends only `code_challenge = base64url(SHA-256(verifier))` (43 characters) on `GET /auth/{google|facebook}?code_challenge=...`. The challenge is stored in the single-use state record and copied into the code record (`auth:oauth_code:{code}` -> `{userId, challenge}`). `POST /auth/oauth/exchange` requires `codeVerifier` and compares `SHA-256(verifier)` with the stored challenge in constant time.
+
+**Order matters: the code is spent first (`GETDEL`), then the verifier is checked.** A wrong verifier therefore *burns* the code. Checking first (or reading with `GET`) would give a thief who stole the code, but not the verifier, unlimited guesses against a live code; spending first gives exactly one attempt and no oracle. The cost is that a wrong attempt also burns the legitimate user's code, who simply signs in again. Wrong verifier, malformed verifier, unknown, expired and spent code are one `401 "Invalid or expired authorization code"`. A start request without a well-formed `code_challenge` redirects with `?error=oauth_error` and stores nothing. The OAuth `302`s and the exchange response carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+**Buyer app note.** `/auth/callback` must read `code` from the query string once, immediately call the exchange with the in-memory verifier, and then remove the query from the address bar (`history.replaceState`). It must never log or forward the URL.
+
 #### No token in the redirect URL
 
 The callback **must not** put an access token in the redirect query string. A URL travels into browser history, into the `Referer` header of the next outbound request, into shared links and into any proxy or server log along the way — `conventions/auth-jwt-design.md` § 6 sets `Referrer-Policy: no-referrer` precisely because URLs leak, and NFR-10 forbids credentials in them.
@@ -891,6 +911,7 @@ Tag: Auth
 Auth: PUBLIC
 Rate limit: 20 requests per IP per minute
 ```
+The callbacks and `POST /auth/oauth/exchange` carry the same 20 per IP per minute ceiling, under their own counters (the spec named a limit only for the two initiating routes). The provider calls a callback makes are capped (`OAUTH_MAX_INFLIGHT`, default 50; beyond it the callback fails fast with `oauth_error`), run on a keep-alive https agent with a 10 s socket timeout and at most 50 sockets, so a silent provider cannot hold slots.
 Redirects to Google OAuth consent screen. Passport.js handles the redirect.
 
 ```
@@ -899,7 +920,11 @@ Tag: Auth
 Auth: PUBLIC
 ```
 Google redirects here with an authorization code. On success the server upserts the account, mints a one-time code, and redirects to `${BUYER_APP_URL}/auth/callback?code=<one-time-code>`. No token of any kind is present in that URL.  
-**Errors:** on failure the redirect carries `?error=<code>` rather than a JSON body, since the caller is a browser mid-redirect: `oauth_state_invalid`, `oauth_error`, `oauth_email_missing`. The buyer app renders the matching message on `/auth/callback`.
+**Errors:** on failure the redirect carries `?error=<code>` rather than a JSON body, since the caller is a browser mid-redirect: `oauth_state_invalid`, `oauth_error`, `oauth_email_missing`, `oauth_account_exists`. The buyer app renders the matching message on `/auth/callback`. `oauth_account_exists` is new: the email belongs to an account this provider is not allowed to be linked to (see **Account linking** below), and it carries US-B-01's "This email is registered ... Sign in ... or reset password to link accounts." text.
+
+**Configuration.** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` (and the `FACEBOOK_*` trio) come from the environment only; the callback URL is never derived from the request `Host`. Production requires real values and an https callback; dev and test accept the compose placeholder `change-me`, and a provider that is unset or a placeholder fails **closed**: both of its routes redirect with `?error=oauth_error` and make no outbound call. The redirect target is `${BUYER_APP_URL}/auth/callback`, and `BUYER_APP_URL`'s origin must also be in `ALLOWED_ORIGINS`; when it is not, OAuth answers 503. No request value (Host, Referer, a `redirect` parameter) ever reaches a `Location` header.
+
+**State (CSRF), as built.** `GET /auth/{provider}` mints a 256-bit nonce and sets cookie `__Secure-oauth_state_{provider}` (plain `oauth_state_{provider}` only when `NODE_ENV` is `development` or `test`, so local Safari works) = `nonce.expiresAt.HMAC-SHA256(key, provider|nonce|expiresAt)` (HttpOnly; Secure; `SameSite=Lax`, because the provider's redirect back is a cross-site top-level GET that Strict would not carry; `Path` = the pathname of the configured `{PROVIDER}_CALLBACK_URL`; 5 minutes). The key is derived from `JWT_SECRET` with a domain label. The callback requires the cookie signature to verify **and** the `state` parameter to equal the cookie's nonce (constant time, so an attacker's state cannot be paired with the victim's cookie) **and** a single-use Redis record `auth:oauth_state:{sha256(nonce)}` (5 minutes, `GETDEL`) naming the same provider and carrying the code challenge. All of that happens before the provider is called and before anything is written. The cookie is cleared on the callback.
 
 #### Sequence
 
@@ -957,7 +982,22 @@ sequenceDiagram
     C->>A: POST /auth/oauth/exchange {code}
     Note over C,A: see Exchange OAuth authorization code below
 ```
-**State validation:** the `state` param is a CSRF token stored in a short-lived session cookie; it is validated on callback before anything is written.
+**State validation:** the `state` param is a CSRF token stored in a short-lived cookie (details above); it is validated on callback before anything is written.
+
+#### Account linking
+
+The three-branch `alt` above is the happy path. These rules bound it, because "link by email" is the classic account-takeover surface:
+
+1. **Link by provider subject first.** A row in `identity.oauth_identity` for `(provider, provider_subject)` logs that user in; the email is not consulted again.
+2. **Only a provider-asserted verified email may link to an existing account.** Google asserts it (`email_verified`); a Google profile whose email is not verified is refused (`oauth_error`). Facebook's Graph API returns no such assertion, so a Facebook profile **never** links to an existing account: it answers `oauth_account_exists`. It still creates a new account for an unused email, but **unverified**, and sends it the same verification email as a local registration (portal `BUYER`, same transaction, link row `verified_email = NULL`). This deviates from US-B-01's "OAuth accounts are pre-verified" for Facebook only: Graph returns an email without asserting it is verified, and Facebook lets an account hold an address it has not confirmed, so treating it as proven would let someone create an account on a victim's address and have it pre-verified. Google asserts `email_verified`, so Google accounts stay pre-verified.
+3. **The target must be an active BUYER account** whose existing OAuth links (if any) were all provider-asserted (`verified_email IS NOT NULL`). A link made on an unasserted Facebook address must not become a back door for a later Google link to the same account. A seller-only account is `oauth_account_exists`; a suspended or banned account is `oauth_error`.
+4. **Unverified local account claimed through the provider.** If the existing account is `email_verified = false`, nobody has proven that whoever typed the address at registration owns it (the pre-hijack attack: an attacker registers the victim's email with a password, the victim later signs in with Google, and the attacker still holds the password). So the link also sets `password_hash = NULL`, deletes its verification token, revokes every refresh session and bumps `auth:revoke_before`; the real owner can set a password afterwards (`POST /auth/set-password`). A verified local account keeps its password.
+5. Concurrent first sign-ins, registrations and takeovers for one email serialise on a per-email transaction advisory lock, then the per-user lock (always in that order, and verify-email and resend take only the user lock), so they cannot deadlock and end with one account. A unique violation on the insert (a concurrent writer won) is retried once.
+6. The takeover also deletes the owner's password-reset tokens. If `auth:revoke_before` cannot be written afterwards, the callback fails with `oauth_error` and issues **no code** (the takeover itself stays committed: the squatter is locked out either way).
+7. A buyer-and-seller account that is taken over loses its password too; the seller must set one again (`POST /auth/set-password`) before signing in at `/seller/login`.
+8. Any Postgres, Redis or unexpected error on a callback is the `?error=oauth_error` redirect, never a JSON 500 (the caller is a browser mid-redirect); only the error class name is logged.
+
+`identity.oauth_identity.verified_email` records the address the provider asserted at link time, or `NULL` when it asserted nothing (Facebook). No migration was needed.
 
 **No session is created in the callback.** The refresh session row is inserted by the exchange, not here — so an abandoned callback (the user closes the tab on the redirect) leaves no session behind, only a Redis key that expires in 60 seconds.
 
@@ -1046,9 +1086,11 @@ The SPA calls this immediately on landing at `/auth/callback?code=…`. It is th
 
 The access token arrives in the response **body** and the refresh token as a `Set-Cookie` — the same delivery as `POST /auth/login`. Neither has been in a URL at any point.
 
-`emailVerified` is `true`: an OAuth identity is pre-verified by the provider.
+`emailVerified` is `true` for a Google identity (pre-verified by the provider) and `false` for a new Facebook identity until the verification email is used.
 
-**Errors:** 400 code missing; 401 code unknown, expired, or already used — the three are one response, since distinguishing them tells an attacker whether a guessed code ever existed.
+**Request body** also carries `codeVerifier` (see Code binding above); a missing or malformed one is a 400.
+
+**Errors:** 400 code or verifier missing; 401 code unknown, expired, already used or wrongly bound — the three are one response, since distinguishing them tells an attacker whether a guessed code ever existed. The same 401 covers a malformed code (anything but 64 lower-case hex characters, rejected without touching Redis) and an account that was suspended, deleted or stripped of `BUYER` between the callback and the exchange; 403 for an `Origin` header outside `ALLOWED_ORIGINS` (the same `CookieOriginGuard` as refresh and logout, applied **before** the code is spent, so a hostile page cannot burn a victim's code); 429 per IP.
 
 #### Sequence
 
